@@ -7,6 +7,7 @@ import Commission from "@/models/Commission";
 import PlatformSettings, { getSettings } from "@/models/PlatformSettings";
 import { DEFAULT_SETTINGS } from "@/data/catalog";
 import { computeCommission } from "@/lib/pricing";
+import { dealCommission } from "@/data/listingForms";
 import { audit } from "@/models/AuditLog";
 import { assessDealOutcome } from "@/lib/fraudService";
 import { ok, fail, requireAuth } from "@/lib/api";
@@ -17,6 +18,8 @@ const schema = z.object({
   outcome: z.enum([DEAL_OUTCOMES.SOLD, DEAL_OUTCOMES.RENTED, DEAL_OUTCOMES.NOT_CONCLUDED]),
   finalAmount: z.number().nonnegative().optional(),
   completedDate: z.string().optional(),
+  // Rentals: the contract length, which decides a one-time commission.
+  contractMonths: z.number().int().min(1).max(120).optional(),
 });
 
 // POST /api/listings/:id/outcome — owner reports the off-platform deal result.
@@ -33,7 +36,7 @@ export async function POST(req, { params }) {
   }
   const parsed = schema.safeParse(body);
   if (!parsed.success) return fail("Validation failed", 422, { issues: parsed.error.flatten().fieldErrors });
-  const { outcome, finalAmount, completedDate } = parsed.data;
+  const { outcome, finalAmount, completedDate, contractMonths } = parsed.data;
 
   await connectDB();
   const listing = await Listing.findById(params.id);
@@ -79,9 +82,19 @@ export async function POST(req, { params }) {
 
   // Commission applies only to Model A concluded deals.
   if (concluded && listing.model === LISTING_MODELS.A) {
+    // The rate (or, for rentals, the plan the owner signed) comes from the
+    // category's listing form; amounts are VAT-inclusive.
+    const deal = dealCommission({
+      slug: category?.slug,
+      transactionType: listing.transactionType,
+      finalAmount,
+      commissionPlan: listing.commissionPlan,
+      contractMonths,
+      fallbackPercent: category?.commissionPercent ?? 0,
+    });
     const calc = computeCommission({
-      amount: finalAmount,
-      commissionPercent: category?.commissionPercent ?? 0,
+      amount: deal.base,
+      commissionPercent: deal.percent,
       vatRate: settings.vatRate,
     });
 

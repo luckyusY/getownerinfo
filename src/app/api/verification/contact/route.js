@@ -5,9 +5,8 @@ import { audit } from "@/models/AuditLog";
 import { ok, fail, requireAuth } from "@/lib/api";
 import { enforceRateLimit } from "@/lib/rateLimit";
 import {
-  notify, generateOtp, hashOtp, verifyOtp, emailConfigured, smsConfigured,
+  notify, generateOtp, hashOtp, verifyOtp, emailConfigured, smsConfigured, toE164,
 } from "@/lib/notify";
-import { isValidRwandaPhone } from "@/lib/phone";
 
 
 const OTP_TTL_MS = 10 * 60 * 1000;
@@ -88,8 +87,8 @@ export async function POST(req) {
   if (!target) {
     return fail("Add a phone number to your profile before verifying it", 422);
   }
-  if (channel === "phone" && !isValidRwandaPhone(target)) {
-    return fail("Your profile phone number is not a valid Rwanda mobile number", 422);
+  if (channel === "phone" && !/^\+\d{8,15}$/.test(toE164(target))) {
+    return fail("Your profile phone number is not valid. Write it with its country code, such as +250 788 000 000", 422);
   }
 
   // A code we cannot deliver would strand the user at a prompt they can never

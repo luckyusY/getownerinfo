@@ -170,7 +170,7 @@ export async function enforceOverdueCommissions({ settings }) {
     const penalty = await applyPenalty({
       userId: commission.owner,
       offenseType: OFFENSE_TYPES.COMMISSION_DELAY,
-      reason: `Commission of ${commission.total} Rwf unpaid more than ${graceDays} days past its due date.`,
+      reason: `Marketing Fee of ${commission.total} Rwf unpaid more than ${graceDays} days past its due date.`,
       expectedAmount: commission.total,
       listingId: commission.listing?._id || null,
     });

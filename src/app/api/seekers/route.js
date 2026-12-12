@@ -9,8 +9,8 @@ import { DEFAULT_SETTINGS } from "@/data/catalog";
 import { safeInitiate, safeVerify } from "@/lib/payments";
 import { audit } from "@/models/AuditLog";
 import { ok, fail, requireAuth } from "@/lib/api";
-import { ROLES, PAYMENT_TYPES, PAYMENT_STATUS } from "@/lib/constants";
-import { optionalRwandaPhone } from "@/lib/phone";
+import { ROLES, SELLER_ROLES, PAYMENT_TYPES, PAYMENT_STATUS } from "@/lib/constants";
+import Subcategory from "@/models/Subcategory";
 import { dispatch } from "@/lib/notificationService";
 
 const createSchema = z.object({
@@ -25,7 +25,13 @@ const createSchema = z.object({
   contact: z
     .object({
       name: z.string().optional(),
-      phone: z.string().trim().max(20).refine(optionalRwandaPhone, "Enter a valid Rwanda phone number, such as +250 7XX XXX XXX").optional(),
+      phone: z
+        .string()
+        .trim()
+        .max(24)
+        .refine((v) => !v || /^\+[0-9][0-9 ()-]{6,22}$/.test(v), "Enter the phone number with its country code, such as +250 788 000 000")
+        .optional(),
+      email: z.string().trim().email("Enter a valid email address").optional().or(z.literal("")),
       preferredContactTime: z.string().optional(),
     })
     .default({}),
@@ -34,7 +40,8 @@ const createSchema = z.object({
 
 // POST /api/seekers — post a seeker request (charges the post fee, then activates).
 export async function POST(req) {
-  const guard = await requireAuth([ROLES.BUYER, ROLES.ADMIN]);
+  // Anyone signed in may look for something: one account buys and sells.
+  const guard = await requireAuth([ROLES.BUYER, ...SELLER_ROLES, ROLES.ADMIN]);
   if (guard.error) return guard.error;
 
   let body;
@@ -48,8 +55,14 @@ export async function POST(req) {
   const data = parsed.data;
 
   await connectDB();
-  const category = await Category.findOne({ slug: data.categorySlug });
+  const category = await Category.findOne({ slug: data.categorySlug, isActive: { $ne: false } });
   if (!category) return fail("Unknown category", 404);
+  if (data.subcategoryId) {
+    const sub = /^[a-f\d]{24}$/i.test(data.subcategoryId)
+      ? await Subcategory.findOne({ _id: data.subcategoryId, category: category._id }).select("_id").lean()
+      : null;
+    if (!sub) return fail("Choose a valid subcategory for this category", 422);
+  }
 
   // Duplicate prevention: one active request per (seeker, category) at a time.
   const dup = await SeekerRequest.findOne({
@@ -78,6 +91,7 @@ export async function POST(req) {
     contact: {
       name: data.contact.name || user.name,
       phone: data.contact.phone || user.phone,
+      email: data.contact.email || user.email,
       preferredContactTime: data.contact.preferredContactTime,
     },
     privateNotes: data.privateNotes,

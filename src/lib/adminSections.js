@@ -59,7 +59,7 @@ export const ADMIN_SECTIONS = [
   {
     slug: "penalties",
     label: "Penalties",
-    description: "Commission penalties raised against owners.",
+    description: "Marketing Fee penalties raised against owners.",
     icon: Gavel,
   },
   {

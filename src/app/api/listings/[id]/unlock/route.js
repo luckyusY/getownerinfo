@@ -8,7 +8,9 @@ import TokenUnlock from "@/models/TokenUnlock";
 import PlatformSettings, { getSettings } from "@/models/PlatformSettings";
 import { DEFAULT_SETTINGS } from "@/data/catalog";
 import { safeInitiate } from "@/lib/payments";
-import { finalizeUnlock, buildRevealedContact } from "@/lib/unlockService";
+import { finalizeUnlock, buildRevealedContact, activePackFor, unlockWithPack } from "@/lib/unlockService";
+import TokenPack from "@/models/TokenPack";
+import { PACK_OPTIONS, packOffersFor, tokenGroupFor } from "@/data/tokenPacks";
 import { notify, generateOtp, hashOtp, emailConfigured } from "@/lib/notify";
 import { ok, fail, requireAuth } from "@/lib/api";
 import { enforceRateLimit } from "@/lib/rateLimit";
@@ -22,7 +24,8 @@ import {
   SELLER_ROLES,
 } from "@/lib/constants";
 
-const schema = z.object({ tier: z.enum(["buyer", "tenant", "client"]).default("buyer") });
+// Which pack to buy when the buyer has no credits left for this kind of listing.
+const schema = z.object({ pack: z.enum(Object.keys(PACK_OPTIONS)).optional() });
 
 // POST /api/listings/:id/unlock — begin (and possibly complete) a token unlock.
 export async function POST(req, { params }) {
@@ -43,11 +46,11 @@ export async function POST(req, { params }) {
   try {
     body = await req.json();
   } catch {
-    /* tier defaults to buyer */
+    /* no pack chosen yet */
   }
-  const parsedTier = schema.safeParse({ tier: body?.tier ?? undefined });
-  if (!parsedTier.success) return fail("tier must be buyer, tenant or client", 422);
-  const { tier } = parsedTier.data;
+  const parsedBody = schema.safeParse({ pack: body?.pack ?? undefined });
+  if (!parsedBody.success) return fail("Choose a token pack", 422);
+  const { pack: packKey } = parsedBody.data;
   if (!/^[a-f\d]{24}$/i.test(params.id)) return fail("Listing not found", 404);
 
   await connectDB();
@@ -84,6 +87,36 @@ export async function POST(req, { params }) {
     return fail("Daily unlock limit reached. Try again later.", 429);
   }
 
+  const category = await Category.findById(listing.category).select("slug").lean();
+  const group = tokenGroupFor(category?.slug, listing.transactionType);
+
+  // Credits left in a pack for this kind of listing: spend one, no payment.
+  const activePack = await activePackFor(user._id, group);
+  if (activePack) {
+    const unlock = await unlockWithPack({ pack: activePack, listing, user });
+    if (unlock) {
+      const fresh = await TokenPack.findById(activePack._id).lean();
+      return ok({
+        unlocked: true,
+        unlockId: unlock._id.toString(),
+        pack: { group, remaining: fresh.credits - fresh.used, expiresAt: fresh.expiresAt },
+        ...buildRevealedContact(listing, unlock.watermark),
+      });
+    }
+  }
+
+  // No credits: the buyer chooses a pack first.
+  const offers = packOffersFor(group);
+  if (!packKey) {
+    return ok({ needsPack: true, group, offers });
+  }
+  const offer = offers.find((o) => o.key === packKey);
+  const amount = Number(offer?.amount);
+  if (!Number.isFinite(amount) || amount <= 0) {
+    return fail("Unlock is temporarily unavailable for this listing. Please try again shortly.", 503);
+  }
+  const tier = `${offer.groupLabel} · ${offer.label}`;
+
   // An OTP gate we cannot actually deliver would take the buyer's money and then
   // strand them at a code prompt. Refuse before initiating any payment.
   const otpRequired = settings.tokenAccess?.otpRequired ?? true;
@@ -92,14 +125,6 @@ export async function POST(req, { params }) {
     return fail("Unlock is temporarily unavailable. Please try again shortly.", 503);
   }
 
-  const category = await Category.findById(listing.category);
-  const amount = Number(category?.tokenFee?.[tier]);
-  // A missing fee used to fall back to 0 — which the stub provider "charged"
-  // and then handed over the owner's contact for nothing. No price, no unlock.
-  if (!Number.isFinite(amount) || amount <= 0) {
-    console.error(`unlock blocked: no ${tier} token fee configured for category ${listing.category}`);
-    return fail("Unlock is temporarily unavailable for this listing. Please try again shortly.", 503);
-  }
   const vatPortion = Math.round(amount - amount / (1 + (settings.vatRate ?? VAT_RATE)));
 
   // Create the payment record and initiate with the provider.
@@ -108,7 +133,7 @@ export async function POST(req, { params }) {
     currency: settings.currency || "Rwf",
     type: PAYMENT_TYPES.TOKEN_FEE,
     reference: `${listing._id.toString()}:${user._id.toString()}`,
-    metadata: { listingId: listing._id.toString(), userId: user._id.toString(), tier },
+    metadata: { listingId: listing._id.toString(), userId: user._id.toString(), pack: packKey, group },
   });
   if (!init.ok) {
     return fail("Payment could not be processed right now. Please try again later.", 502);
@@ -121,6 +146,7 @@ export async function POST(req, { params }) {
     amount,
     vatPortion,
     tier,
+    meta: { pack: packKey, group, credits: offer.credits, days: offer.days },
     status: PAYMENT_STATUS.PENDING,
     provider: init.provider.name,
     providerRef: init.providerRef,
@@ -132,7 +158,7 @@ export async function POST(req, { params }) {
     action: "payment.initiate",
     targetType: "Payment",
     targetId: payment._id,
-    meta: { type: "token_fee", amount, listingId: listing._id.toString() },
+    meta: { type: "token_fee", amount, listingId: listing._id.toString(), pack: packKey, group },
   });
 
   // OTP gate (configurable). Generate, send, and require it on verify. Only the

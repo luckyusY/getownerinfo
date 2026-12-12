@@ -4,7 +4,8 @@
 
 import mongoose from "mongoose";
 import bcrypt from "bcryptjs";
-import { CATEGORIES, DEFAULT_SETTINGS } from "../src/data/catalog.js";
+import { DEFAULT_SETTINGS } from "../src/data/catalog.js";
+import { syncCatalog } from "../src/lib/catalogSync.js";
 
 const uri = process.env.MONGODB_URI;
 if (!uri) {
@@ -20,52 +21,11 @@ async function main() {
   const db = mongoose.connection;
   const now = new Date();
 
-  const categories = db.collection("categories");
-  const subcategories = db.collection("subcategories");
   const settings = db.collection("platformsettings");
   const users = db.collection("users");
 
-  let catCount = 0;
-  let subCount = 0;
-
-  for (const [i, cat] of CATEGORIES.entries()) {
-    const { subcategories: subs, ...catDoc } = cat;
-    await categories.updateOne(
-      { slug: cat.slug },
-      {
-        $set: {
-          ...catDoc,
-          isActive: true,
-          sortOrder: i,
-          updatedAt: now,
-        },
-        $setOnInsert: { createdAt: now },
-      },
-      { upsert: true }
-    );
-    catCount++;
-
-    const catRow = await categories.findOne({ slug: cat.slug });
-    for (const [j, sub] of (subs || []).entries()) {
-      await subcategories.updateOne(
-        { category: catRow._id, slug: sub.slug },
-        {
-          $set: {
-            category: catRow._id,
-            slug: sub.slug,
-            name: sub.name,
-            itemTypes: sub.itemTypes || [],
-            isActive: true,
-            sortOrder: j,
-            updatedAt: now,
-          },
-          $setOnInsert: { createdAt: now },
-        },
-        { upsert: true }
-      );
-      subCount++;
-    }
-  }
+  // Same sync the app runs on its own when CATALOG_VERSION changes.
+  const synced = await syncCatalog(db.db);
 
   // Platform settings singleton
   await settings.updateOne(
@@ -95,7 +55,7 @@ async function main() {
     console.log(`\n  Admin already exists: ${ADMIN_EMAIL}\n`);
   }
 
-  console.log(`Seeded ${catCount} categories, ${subCount} subcategories, settings singleton.`);
+  console.log(`Seeded ${synced.categories} categories, ${synced.subcategories} subcategories (${synced.retired} retired), settings singleton.`);
   await mongoose.disconnect();
 }
 

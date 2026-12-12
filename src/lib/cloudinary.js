@@ -21,6 +21,7 @@ export async function uploadToCloudinary(file, opts = {}) {
     folder: opts.folder || "getownerinfo",
     resource_type: opts.resourceType || "auto",
     type: opts.type || "upload",
+    ...(opts.publicId ? { public_id: opts.publicId } : {}),
   });
 }
 

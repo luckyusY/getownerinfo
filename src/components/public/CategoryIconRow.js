@@ -1,6 +1,6 @@
 import Link from "next/link";
 import {
-  Briefcase, Building2, Car, Grid3x3, Home, Laptop, Leaf, Sofa, Wrench,
+  Briefcase, Building2, Car, Grid3x3, Home, Laptop, Leaf, Refrigerator, Shirt, Smartphone, Sofa, Wrench,
 } from "lucide-react";
 
 /**
@@ -11,7 +11,10 @@ const ICONS = {
   "real-estate": Home,
   vehicles: Car,
   "vehicle-resellers": Car,
-  "home-appliances": Laptop,
+  "home-appliances": Refrigerator,
+  electronics: Smartphone,
+  "fashion-beauty": Shirt,
+  services: Wrench,
   "home-office-furniture": Sofa,
   "business-industry": Building2,
   "made-in-rwanda": Leaf,

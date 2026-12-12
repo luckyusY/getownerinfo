@@ -1,5 +1,6 @@
 import mongoose from "mongoose";
 import { env } from "./env.js";
+import { ensureCatalog } from "./catalogSync.js";
 
 // Next.js hot-reloads modules in dev and runs serverless-style handlers in prod,
 // so we cache the connection on the global object to avoid opening a new pool on
@@ -35,6 +36,15 @@ export async function connectDB() {
   } catch (err) {
     cached.promise = null;
     throw err;
+  }
+
+  // New listing forms ship as a new CATALOG_VERSION; bring the category tree
+  // up to date before anything reads it. A failure here must not take the
+  // whole request down with it — the old tree still works.
+  try {
+    await ensureCatalog(mongoose);
+  } catch (err) {
+    console.error("Catalog sync failed:", err.message);
   }
 
   return cached.conn;

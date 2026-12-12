@@ -5,14 +5,15 @@ import { createPortal } from "react-dom";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
-  Building2, CarFront, HelpCircle, Inbox, LayoutDashboard,
+  Building2, CarFront, FilePlus2, HelpCircle, Inbox, LayoutDashboard,
   LogIn, LogOut, MapPin, MessageCircle, Tag, UserPlus,
 } from "lucide-react";
 
 // What the bottom tab bar does not already carry. Home and Browse used to be
 // here too, but they are two of the five tabs, so the drawer repeated them.
 const MAIN_NAV = [
-  { label: "Requests", href: "/seekers", icon: Inbox },
+  { label: "View Requests", href: "/seekers", icon: Inbox },
+  { label: "Post Request", href: "/seekers/new", icon: FilePlus2 },
   { label: "Pricing", href: "/pricing", icon: Tag },
   { label: "How it works", href: "/#how", icon: HelpCircle },
   { label: "Contact", href: "/contact", icon: MessageCircle },

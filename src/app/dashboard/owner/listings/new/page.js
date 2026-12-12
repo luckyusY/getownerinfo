@@ -1,23 +1,25 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useToast } from "@/components/ui/Toast";
 import { fileToUploadDataUrl } from "@/lib/uploadFile";
 import {
   Banknote,
-  Boxes,
   CheckCircle2,
   FileCheck2,
-  Home,
+  FileText,
   ImagePlus,
   ListChecks,
+  Lock,
+  Mail,
   MapPin,
   Phone,
   ShieldCheck,
   Tags,
-  UploadCloud,
   User,
+  X,
 } from "lucide-react";
 import {
   FileUploadBox,
@@ -30,21 +32,46 @@ import {
   TextareaInput,
   TextInput,
 } from "@/components/ui/Form";
-import { RWANDA_LOCATIONS } from "@/data/locations";
 import administrativeUnits from "@/data/rwandaAdministrativeUnits.json";
-import { isValidRwandaPhone } from "@/lib/phone";
-import { AGREEMENT_TERMS, AGREEMENT_VERSION } from "@/data/agreementTerms";
+import { KIGALI_FAMOUS_PLACES } from "@/data/locations";
+import {
+  AGREEMENT_VERSION,
+  DESCRIPTION_MAX_WORDS,
+  PHONE_CONTACT_FIELDS,
+  EMAIL_CONTACT_FIELDS,
+  isEmail,
+  isIntlPhone,
+  LOCATION_CONTACT_FIELDS,
+  agreementTermsFor,
+  contactLabel,
+  fieldVisible,
+  getListingForm,
+  subcategoryAllowed,
+  maxUnitsFor,
+  priceInWords,
+  wordCount,
+} from "@/data/listingForms";
+import { isValidRwandaLocation, missingFields, validExclusivityDays } from "@/lib/listingRules";
 import ModelSelection from "@/components/listing/ModelSelection";
 
+// The forms' order: category → filters & location → details & media →
+// info after token payment → admin-only verification → model & fee →
+// declaration → pay.
 const STEPS = [
   { label: "Category", icon: Tags },
-  { label: "Details", icon: Banknote },
-  { label: "Model", icon: ShieldCheck },
-  { label: "Location", icon: MapPin },
-  { label: "Content", icon: ImagePlus },
-  { label: "Agreement", icon: FileCheck2 },
+  { label: "Filters & location", icon: MapPin },
+  { label: "Details & media", icon: ImagePlus },
+  { label: "After token payment", icon: Lock },
+  { label: "Verification", icon: ShieldCheck },
+  { label: "Model & fee", icon: Banknote },
+  { label: "Declaration", icon: FileCheck2 },
   { label: "Review", icon: CheckCircle2 },
 ];
+
+const today = () => new Date().toISOString().slice(0, 10);
+
+// The "missing" items that belong to the contact step.
+const CONTACT_MISSING = /^(Owner (full name|phone|email)|Representative |Third-party |Caretaker )/;
 
 const EMPTY_FORM = {
   categorySlug: "",
@@ -52,25 +79,32 @@ const EMPTY_FORM = {
   itemType: "",
   transactionType: "sale",
   ownerType: "owner",
-  representative: { name: "", phone: "", relationship: "" },
+  representative: { name: "", phone: "", email: "", relationship: "" },
   quantity: 1,
   price: 0,
   durationMonths: 1,
+  feeTierIndex: null,
+  exclusivityDays: "",
+  exclusivityCustom: false,
+  exclusivityStart: today(),
+  commissionPlan: "",
   modelChoice: "",
-  location: { country: "Rwanda", province: "", district: "", sector: "", area: "", famousPlace: "", upi: "", street: "", houseNumber: "" },
-  contact: { ownerName: "", ownerPhone: "", keysManagerName: "", keysManagerPhone: "", thirdPartyContact: "" },
+  location: { country: "Rwanda", province: "", district: "", sector: "", area: "", famousPlace: "", upi: "", street: "", houseNumber: "", mapsLink: "" },
+  contact: {},
   title: "",
   description: "",
   attributes: {},
   features: [],
   images: [],
+  documents: [],
   ownershipProof: [],
-  agreement: { accepted: false, signatoryName: "", signature: "" },
+  agreement: { checked: [], signatoryName: "", signature: "" },
 };
 
 // Merge a saved listing onto EMPTY_FORM so every input stays controlled even
 // when the draft was saved before that field existed.
 function hydrateForm(listing) {
+  const days = listing.exclusivityDays ?? "";
   return {
     ...EMPTY_FORM,
     categorySlug: listing.categorySlug || "",
@@ -82,19 +116,25 @@ function hydrateForm(listing) {
     quantity: listing.quantity ?? 1,
     price: listing.price ?? 0,
     durationMonths: listing.durationMonths ?? 1,
+    feeTierIndex: Number.isInteger(listing.feeTierIndex) ? listing.feeTierIndex : null,
+    exclusivityDays: days,
+    exclusivityCustom: Boolean(days) && ![30, 60, 90, 180].includes(days),
+    exclusivityStart: listing.exclusivityStart || today(),
+    commissionPlan: listing.commissionPlan || "",
     // Only a listing that qualifies for both models carries a real choice.
     modelChoice: listing.eligibleForA ? listing.model || "" : "",
     location: { ...EMPTY_FORM.location, ...(listing.location || {}) },
-    contact: { ...EMPTY_FORM.contact, ...(listing.contact || {}) },
+    contact: { ...(listing.contact || {}) },
     title: listing.title || "",
     description: listing.description || "",
     attributes: listing.attributes || {},
     features: listing.features || [],
     images: (listing.images || []).filter((m) => m && m.url && m.publicId),
+    documents: (listing.documents || []).filter((m) => m && m.url && m.publicId),
     ownershipProof: listing.ownershipProof || [],
     // Always re-signed: an agreement is signed against the values being
     // submitted now, not the ones saved when the draft was last touched.
-    agreement: { accepted: false, signatoryName: "", signature: "" },
+    agreement: { checked: [], signatoryName: "", signature: "" },
   };
 }
 
@@ -102,29 +142,58 @@ function money(n) {
   return n == null ? "-" : new Intl.NumberFormat("en-RW").format(n) + " Rwf";
 }
 
+
+/** The JSON the listing routes accept, without wizard-only state. */
+function toPayload(form, submit) {
+  const { exclusivityCustom, agreement, ...rest } = form;
+  const checked = agreement.checked || [];
+  return {
+    ...rest,
+    quantity: Number(form.quantity),
+    price: Number(form.price),
+    durationMonths: Number(form.durationMonths),
+    feeTierIndex: Number.isInteger(form.feeTierIndex) ? form.feeTierIndex : undefined,
+    exclusivityDays: form.exclusivityDays === "" ? undefined : Number(form.exclusivityDays),
+    exclusivityStart: form.exclusivityStart || undefined,
+    commissionPlan: form.commissionPlan || undefined,
+    modelChoice: form.modelChoice || undefined,
+    subcategoryId: form.subcategoryId || undefined,
+    agreement: {
+      accepted: checked.length > 0 && checked.every(Boolean),
+      signatoryName: agreement.signatoryName,
+      signature: agreement.signature,
+    },
+    submit,
+  };
+}
+
 export default function NewListingPage() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const draftId = searchParams.get("draft");
+  // Captured once: autosave writes the new draft's id into the URL, and that
+  // must not re-trigger a load over the answers being typed.
+  const [initialDraftId] = useState(() => searchParams.get("draft"));
+  const [savedId, setSavedId] = useState(initialDraftId);
   const { toast } = useToast();
   const [step, setStep] = useState(0);
-  const [loadingDraft, setLoadingDraft] = useState(Boolean(draftId));
+  const [loadingDraft, setLoadingDraft] = useState(Boolean(initialDraftId));
   const [draftStatus, setDraftStatus] = useState(null);
   const [catalog, setCatalog] = useState([]);
   const [decision, setDecision] = useState(null);
+  const [decisionError, setDecisionError] = useState("");
   const [submitting, setSubmitting] = useState(false);
-  const [uploading, setUploading] = useState(false);
+  const [uploading, setUploading] = useState("");
+  const [saveState, setSaveState] = useState(null); // { at: Date } | { error: string }
+  const saving = useRef(false);
 
   const [form, setForm] = useState(EMPTY_FORM);
-
   const set = (patch) => setForm((f) => ({ ...f, ...patch }));
 
   // Reopen a saved draft (or a rejected listing the owner is fixing).
   useEffect(() => {
-    if (!draftId) return;
+    if (!initialDraftId) return;
     let cancelled = false;
-    setLoadingDraft(true);
-    fetch(`/api/listings/${draftId}`)
+    fetch(`/api/listings/${initialDraftId}`)
       .then((r) => r.json())
       .then((j) => {
         if (cancelled) return;
@@ -149,7 +218,7 @@ export default function NewListingPage() {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [draftId]);
+  }, [initialDraftId]);
 
   useEffect(() => {
     fetch("/api/catalog")
@@ -157,57 +226,79 @@ export default function NewListingPage() {
       .then((j) => setCatalog(j.data?.categories || []));
   }, []);
 
-  const category = useMemo(
-    () => catalog.find((c) => c.slug === form.categorySlug),
-    [catalog, form.categorySlug]
-  );
+  const category = useMemo(() => catalog.find((c) => c.slug === form.categorySlug), [catalog, form.categorySlug]);
   const subcategory = useMemo(
     () => category?.subcategories.find((s) => s.id === form.subcategoryId),
     [category, form.subcategoryId]
   );
+  const spec = getListingForm(form.categorySlug);
   const selectedProvince = administrativeUnits.provinces.find((p) => p.name === form.location.province);
   const selectedDistrict = selectedProvince?.districts.find((d) => d.name === form.location.district);
-  const isRealEstate = form.categorySlug === "real-estate";
   const setAttribute = (key, value) => set({ attributes: { ...form.attributes, [key]: value } });
+  const setContact = (key, value) => set({ contact: { ...form.contact, [key]: value } });
+  const setLocation = (patch) => set({ location: { ...form.location, ...patch } });
+  // The famous-places list covers Kigali only, district by district.
+  const kigaliPlaces = form.location.province === "City of Kigali"
+    ? KIGALI_FAMOUS_PLACES[form.location.district] || Object.values(KIGALI_FAMOUS_PLACES).flat()
+    : null;
+  const maxUnits = form.categorySlug ? maxUnitsFor(form.categorySlug, form.transactionType) : 1;
 
   useEffect(() => {
-    if (!form.categorySlug || !form.price) {
+    if (!form.categorySlug || !(Number(form.price) > 0)) {
       setDecision(null);
+      setDecisionError("");
       return;
     }
     const ctrl = new AbortController();
-    fetch("/api/eligibility", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      signal: ctrl.signal,
-      body: JSON.stringify({
-        categorySlug: form.categorySlug,
-        transactionType: form.transactionType,
-        quantity: Number(form.quantity),
-        price: Number(form.price),
-        months: Number(form.durationMonths),
-        modelChoice: form.modelChoice || undefined,
-      }),
-    })
-      .then((r) => r.json())
-      .then((j) => {
-        const data = j.data || null;
-        setDecision(data);
-        // Lowering the price (or raising the quantity) can take a listing out
-        // of Model A. Drop a choice that no longer applies rather than letting
-        // it linger and be rejected at submit.
-        if (data && !data.comparison?.choiceRequired && form.modelChoice) {
-          set({ modelChoice: "" });
-        }
+    const t = setTimeout(() => {
+      fetch("/api/eligibility", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: ctrl.signal,
+        body: JSON.stringify({
+          categorySlug: form.categorySlug,
+          transactionType: form.transactionType,
+          quantity: Number(form.quantity) || 1,
+          price: Number(form.price),
+          months: Number(form.durationMonths),
+          feeTierIndex: Number.isInteger(form.feeTierIndex) ? form.feeTierIndex : undefined,
+          modelChoice: form.modelChoice || undefined,
+        }),
       })
-      .catch(() => {});
-    return () => ctrl.abort();
-  }, [form.categorySlug, form.transactionType, form.quantity, form.price, form.durationMonths, form.modelChoice]);
+        .then((r) => r.json())
+        .then((j) => {
+          if (!j.success) {
+            setDecision(null);
+            setDecisionError(j.error || "This listing cannot be priced yet.");
+            return;
+          }
+          setDecisionError("");
+          setDecision(j.data);
+          // Lowering the price (or raising the quantity) can take a listing out
+          // of Model A. Drop a choice that no longer applies rather than letting
+          // it linger and be rejected at submit.
+          if (!j.data.comparison?.choiceRequired && form.modelChoice) set({ modelChoice: "" });
+        })
+        .catch(() => {});
+    }, 250);
+    return () => {
+      clearTimeout(t);
+      ctrl.abort();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [form.categorySlug, form.transactionType, form.quantity, form.price, form.durationMonths, form.feeTierIndex, form.modelChoice]);
 
   async function handleUpload(e, kind) {
     const files = Array.from(e.target.files || []);
+    e.target.value = "";
     if (!files.length) return;
-    setUploading(true);
+    const limits = { image: spec.media.maxImages, document: spec.media.maxDocuments };
+    const current = { image: form.images.length, document: form.documents.length }[kind] ?? 0;
+    if (limits[kind] && current + files.length > limits[kind]) {
+      toast(`You can upload at most ${limits[kind]} ${kind === "image" ? "images" : "documents"}.`, { type: "error" });
+      return;
+    }
+    setUploading(kind);
     try {
       const uploaded = [];
       for (const file of files) {
@@ -219,34 +310,66 @@ export default function NewListingPage() {
         });
         const j = await res.json().catch(() => null);
         if (!j?.success) throw new Error(j?.error || `the server refused the file (${res.status})`);
-        uploaded.push({ url: j.data.url, publicId: j.data.publicId });
+        uploaded.push({ url: j.data.url, publicId: j.data.publicId, name: file.name, resourceType: j.data.resourceType });
       }
-      if (kind === "image") set({ images: [...form.images, ...uploaded] });
-      else set({ ownershipProof: [...form.ownershipProof, ...uploaded] });
+      setForm((f) => {
+        if (kind === "image") return { ...f, images: [...f.images, ...uploaded.map(({ url, publicId }) => ({ url, publicId }))] };
+        if (kind === "document") return { ...f, documents: [...f.documents, ...uploaded] };
+        return { ...f, ownershipProof: [...f.ownershipProof, ...uploaded.map(({ url, publicId, resourceType }) => ({ url, publicId, resourceType }))] };
+      });
     } catch (err) {
       toast(`Upload failed: ${err.message}`, { type: "error" });
     } finally {
-      setUploading(false);
+      setUploading("");
     }
+  }
+
+  const removeMedia = (key, publicId) => set({ [key]: form[key].filter((m) => m.publicId !== publicId) });
+
+  /**
+   * Auto-save as a draft whenever the owner moves between steps, once there is
+   * a category and a title to save it under. Silent: a failed autosave never
+   * interrupts the owner; it shows beside the progress bar instead.
+   */
+  async function autosave(next = form) {
+    if (saving.current || !next.categorySlug || next.title.trim().length < 3) return;
+    saving.current = true;
+    try {
+      const res = await fetch(savedId ? `/api/listings/${savedId}` : "/api/listings", {
+        method: savedId ? "PATCH" : "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(toPayload(next, false)),
+      });
+      const j = await res.json().catch(() => null);
+      if (!j?.success) throw new Error(j?.error || "not saved");
+      const id = j.data?.listing?.id;
+      if (!savedId && id) {
+        setSavedId(id);
+        window.history.replaceState(null, "", `?draft=${id}`);
+      }
+      setSaveState({ at: new Date() });
+    } catch (err) {
+      setSaveState({ error: err.message });
+    } finally {
+      saving.current = false;
+    }
+  }
+
+  function goTo(nextStep) {
+    setStep(nextStep);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+    autosave();
   }
 
   async function submit(asDraft) {
     setSubmitting(true);
     try {
-      // Reopened drafts are updated in place so the owner keeps one listing
-      // record (and its id) instead of creating a duplicate on each save.
-      const res = await fetch(draftId ? `/api/listings/${draftId}` : "/api/listings", {
-        method: draftId ? "PATCH" : "POST",
+      // The draft autosave created is updated in place, so the owner keeps one
+      // listing record (and its id) instead of a duplicate per save.
+      const res = await fetch(savedId ? `/api/listings/${savedId}` : "/api/listings", {
+        method: savedId ? "PATCH" : "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          ...form,
-          quantity: Number(form.quantity),
-          price: Number(form.price),
-          durationMonths: Number(form.durationMonths),
-          modelChoice: form.modelChoice || undefined,
-          subcategoryId: form.subcategoryId || undefined,
-          submit: !asDraft,
-        }),
+        body: JSON.stringify(toPayload(form, !asDraft)),
       });
       const j = await res.json();
       if (!j.success) {
@@ -260,7 +383,7 @@ export default function NewListingPage() {
         }
         throw new Error("Checkout is pending, but the payment provider did not return a checkout link. Contact support before submitting again.");
       }
-      toast(asDraft ? "Draft saved" : "Listing submitted for approval", { type: "success" });
+      toast(asDraft ? "Draft saved" : "Listing submitted — admin review within 24 hours", { type: "success" });
       router.push("/dashboard/owner");
       router.refresh();
     } catch (err) {
@@ -270,47 +393,97 @@ export default function NewListingPage() {
     }
   }
 
-  const invalidOwnerPhone = Boolean(form.contact.ownerPhone && !isValidRwandaPhone(form.contact.ownerPhone));
-
-  // The typed signature must match the signatory name, exactly as the server
-  // re-checks it before recording the agreement.
+  // ------------------------------------------------------------ requirements
+  const effectiveModel = decision?.comparison?.choiceRequired ? form.modelChoice || null : decision?.decision?.model || null;
+  const visibleFields = spec.fields.filter((f) => fieldVisible(f, { ...form, subcategorySlug: subcategory?.slug }));
+  const words = wordCount(form.description);
+  // Every phone carries its country code; every email is checked for shape.
+  const invalidEmails = EMAIL_CONTACT_FIELDS.filter((key) => form.contact[key] && !isEmail(form.contact[key]));
+  const rep = form.representative || {};
+  const repInvalid = {
+    phone: Boolean(rep.phone) && !isIntlPhone(rep.phone),
+    email: Boolean(rep.email) && !isEmail(rep.email),
+  };
+  const invalidPhones = PHONE_CONTACT_FIELDS.filter((key) => {
+    const v = form.contact[key];
+    if (!v) return false;
+    return !isIntlPhone(v);
+  });
+  const terms = agreementTermsFor(form.categorySlug, effectiveModel || "B");
+  const checked = form.agreement.checked || [];
+  const allTicked = terms.every((_, i) => checked[i]);
   const normalizeName = (v) => String(v || "").trim().replace(/\s+/g, " ").toLowerCase();
   const signatureMatches =
     normalizeName(form.agreement.signature) === normalizeName(form.agreement.signatoryName) &&
     normalizeName(form.agreement.signatoryName).length >= 3;
-  const agreementSigned = form.agreement.accepted && signatureMatches;
-  const agreementModel = decision?.decision?.model === "A" ? "A" : "B";
+  const agreementSigned = allTicked && signatureMatches;
+
+  const ruleOpts = { subcategory, model: effectiveModel };
   const missing = [
     !form.categorySlug && "Category",
-    !form.subcategoryId && "Subcategory",
-    !form.itemType && "Item type",
-    !(form.price > 0) && "Price",
+    ...missingFields(
+      { ...form, price: Number(form.price), exclusivityDays: form.exclusivityDays === "" ? undefined : Number(form.exclusivityDays) },
+      form.categorySlug,
+      ruleOpts
+    ),
     decision?.comparison?.choiceRequired && !form.modelChoice && "Model choice",
-    !form.location.area && "Public area",
-    !form.contact.ownerName.trim() && "Owner name",
-    (!form.contact.ownerPhone || invalidOwnerPhone) && "Valid owner phone",
-    form.title.trim().length < 3 && "Title",
-    form.images.length === 0 && "Listing image",
-    form.ownershipProof.length === 0 && "Ownership/authorization document",
-    !agreementSigned && "Signed agreement",
+    decision?.comparison?.modelB?.tierMode === "choice" && effectiveModel === "B" && !Number.isInteger(form.feeTierIndex) && "Posting fee option",
+    (invalidPhones.length > 0 || repInvalid.phone) && "Valid phone numbers",
+    (invalidEmails.length > 0 || repInvalid.email) && "Valid email addresses",
+    words > DESCRIPTION_MAX_WORDS && `Description under ${DESCRIPTION_MAX_WORDS} words`,
+    !agreementSigned && "Signed declaration",
   ].filter(Boolean);
-  const requiredCount = 11 + (decision?.comparison?.choiceRequired ? 1 : 0);
-  const completedCount = requiredCount - missing.length;
-  const completionPercent = Math.round((completedCount / requiredCount) * 100);
-  // A model must be picked only when the listing actually qualifies for both.
-  const modelChosen = !decision?.comparison?.choiceRequired || Boolean(form.modelChoice);
+  // The denominator is what an untouched form of this category would be
+  // missing, so the bar starts at 0% and moves with each required answer.
+  const requiredTotal = Math.max(
+    missing.length,
+    1 +
+      missingFields({ transactionType: form.transactionType, attributes: {}, location: {}, contact: {}, images: [], documents: [], ownershipProof: [] }, form.categorySlug, ruleOpts).length +
+      (decision?.comparison?.choiceRequired ? 1 : 0) +
+      (decision?.comparison?.modelB?.tierMode === "choice" && effectiveModel === "B" ? 1 : 0) +
+      1
+  );
+  const completionPercent = Math.round(((requiredTotal - missing.length) / requiredTotal) * 100);
+
+  const requiredFieldsDone = visibleFields.every((f) => {
+    if (!f.required) return true;
+    const v = form.attributes[f.key];
+    return !(v == null || v === "" || (Array.isArray(v) && !v.length));
+  });
   const canNext = [
-    form.categorySlug && form.transactionType && form.subcategoryId && form.itemType,
-    Boolean(decision) && form.price > 0 && form.quantity > 0 && form.durationMonths > 0,
-    Boolean(decision) && modelChosen,
-    form.location.area && form.contact.ownerName.trim() && form.contact.ownerPhone && !invalidOwnerPhone,
-    form.title.trim().length >= 3 && form.images.length > 0 && form.ownershipProof.length > 0,
+    form.categorySlug && form.subcategoryId && (!subcategory?.custom || form.itemType.trim()),
+    isValidRwandaLocation(form.location) && Number(form.price) > 0 && Number(form.quantity) >= 1 && Number(form.quantity) <= maxUnits && requiredFieldsDone && Boolean(decision),
+    form.title.trim().length >= 3 &&
+      (!spec.media.imagesRequired || form.images.length > 0) &&
+      (!spec.media.documentsRequired || form.documents.length > 0) &&
+      words <= DESCRIPTION_MAX_WORDS,
+    !missing.some((m) => CONTACT_MISSING.test(m)) && invalidPhones.length === 0 && invalidEmails.length === 0 && !repInvalid.phone && !repInvalid.email,
+    form.ownershipProof.length > 0,
+    Boolean(decision) &&
+      Boolean(effectiveModel) &&
+      (effectiveModel !== "A" ||
+        (validExclusivityDays(Number(form.exclusivityDays)) &&
+          Boolean(form.exclusivityStart) &&
+          (!(form.transactionType === "rent" && spec.commission?.rentPlans) || Boolean(form.commissionPlan)))) &&
+      (effectiveModel !== "B" || decision.comparison.modelB.tierMode !== "choice" || Number.isInteger(form.feeTierIndex)),
     agreementSigned,
     true,
   ][step];
+  const stepHint = [
+    "Choose the category and subcategory.",
+    !isValidRwandaLocation(form.location) ? "Choose the province, district and sector." : !(Number(form.price) > 0) ? "Enter the price." : Number(form.quantity) > maxUnits ? `One posting covers at most ${maxUnits}.` : !requiredFieldsDone ? "Fill in the required fields marked *." : decisionError || "Checking which model applies…",
+    form.title.trim().length < 3 ? "Add a title." : words > DESCRIPTION_MAX_WORDS ? `Shorten the description to ${DESCRIPTION_MAX_WORDS} words.` : "Upload the required media.",
+    invalidPhones.length || repInvalid.phone
+      ? "Write every phone number with its country code, e.g. +250 788 000 000."
+      : invalidEmails.length || repInvalid.email
+        ? "Fix the email addresses marked in red."
+        : `Still needed: ${missing.filter((m) => CONTACT_MISSING.test(m)).join(", ")}.`,
+    "Upload an ownership or authorization proof.",
+    effectiveModel ? "Complete the choices marked *." : "Choose Model A or Model B.",
+    !allTicked ? "Tick every declaration." : "Type your name exactly as the signatory name.",
+    "",
+  ][step];
 
-  // Hold the form back until the saved answers are in, so the owner never sees
-  // an empty wizard that then repopulates under them.
   if (loadingDraft) {
     return (
       <div className="mx-auto max-w-6xl">
@@ -321,78 +494,272 @@ export default function NewListingPage() {
     );
   }
 
+  const priceLabel = spec.price?.[form.transactionType] || spec.price?.sale || "Price (Rwf)";
+
   return (
     <div className="mx-auto max-w-6xl">
       <div className="mb-6">
-        <p className="eyebrow">Owner workspace</p>
+        <p className="eyebrow">{form.categorySlug ? `GETOWNERINFO · ${spec.formTitle}` : "Owner workspace"}</p>
         <h1 className="mt-1 font-display text-3xl font-bold text-ink">
-          {draftId ? (draftStatus === "rejected" ? "Fix and resubmit listing" : "Continue your draft") : "Create a listing"}
+          {initialDraftId ? (draftStatus === "rejected" ? "Fix and resubmit listing" : "Continue your draft") : "Create a listing"}
         </h1>
         <p className="mt-1 text-sm text-ink-soft">
-          {draftId
-            ? "Your saved answers are loaded below. Complete what is missing, then submit for approval."
-            : "A guided listing flow with private owner details, document proof, and automatic model preview."}
+          Public details are shown to everyone. Contact and exact address unlock only after a buyer pays the token fee. Verification documents are seen by admins only.
         </p>
         <div className="mt-4 max-w-xl rounded-xl border border-line bg-surface p-3">
-          <div className="flex items-center justify-between text-xs font-bold text-ink-soft">
+          <div className="flex items-center justify-between gap-3 text-xs font-bold text-ink-soft">
             <span>Required information completed</span>
             <span>{completionPercent}% · {missing.length} remaining</span>
           </div>
           <div className="mt-2 h-2 overflow-hidden rounded-full bg-panel" role="progressbar" aria-valuenow={completionPercent} aria-valuemin={0} aria-valuemax={100} aria-label="Listing completion">
             <span className="block h-full rounded-full bg-brand transition-all" style={{ width: `${completionPercent}%` }} />
           </div>
+          <p className="mt-2 text-[11px] font-semibold text-ink-faint">
+            {saveState?.at
+              ? `Auto-saved as a draft at ${saveState.at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`
+              : saveState?.error
+                ? `Not auto-saved yet: ${saveState.error}`
+                : "Your answers auto-save as a draft each time you change step, once the listing has a title."}
+          </p>
         </div>
       </div>
 
       <div className="grid gap-6 lg:grid-cols-[1fr_320px]">
-        <div className="space-y-5">
+        <div className="min-w-0 space-y-5">
           <FormStepper steps={STEPS} active={step} />
 
-          <FormSection title={STEPS[step].label} description={step === 3 ? "Exact contact and address stay hidden until a buyer pays the token fee." : null}>
+          <FormSection
+            title={STEPS[step].label}
+            eyebrow={step <= 2 ? "Part 1 — General public information" : step === 3 ? "Part 2 — Information after token payment" : step === 4 ? "Part 3 — Non-shareable (admin only)" : null}
+            description={
+              step === 3
+                ? "Unlocked only for paid users. Access is watermarked, OTP-verified, limited and logged."
+                : step === 4
+                  ? "Never shared with buyers. Used strictly for admin verification, anti-fraud, and compliance."
+                  : null
+            }
+          >
+            {/* ---------------------------------------------------- 0 category */}
             {step === 0 && (
-              <div className="space-y-4">
-                <FormField label="Category" required>
-                  <SelectInput icon={Tags} required aria-invalid={!form.categorySlug} value={form.categorySlug}
-                    onChange={(e) => set({ categorySlug: e.target.value, subcategoryId: "", itemType: "", transactionType: "sale" })}>
-                    <option value="">Select category</option>
-                    {catalog.map((c) => <option key={c.slug} value={c.slug}>{c.name}</option>)}
-                  </SelectInput>
+              <div className="space-y-5">
+                <FormField label="Main category" required>
+                  <div className="grid grid-cols-2 gap-2 lg:grid-cols-3">
+                    {catalog.map((c) => {
+                      const active = form.categorySlug === c.slug;
+                      const cf = getListingForm(c.slug);
+                      return (
+                        <button
+                          key={c.slug}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() =>
+                            set({
+                              categorySlug: c.slug,
+                              subcategoryId: "",
+                              itemType: "",
+                              transactionType: c.transactionTypes[0] || "sale",
+                              attributes: {},
+                              modelChoice: "",
+                              feeTierIndex: null,
+                              commissionPlan: "",
+                              quantity: 1,
+                            })
+                          }
+                          className={`rounded-xl border-2 px-3 py-3 text-left transition ${active ? "border-brand bg-brand-50" : "border-line bg-surface hover:border-brand/40"}`}
+                        >
+                          <span className="block text-sm font-bold text-ink">{c.name}</span>
+                          <span className="mt-0.5 block text-[11px] font-semibold text-ink-faint">
+                            {cf.models.includes("A") ? "Model A & Model B" : "Model B only"}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </FormField>
+
+                {category && category.transactionTypes.length > 1 && (
+                  <FormField label="Transaction type" required>
+                    <SegmentedControl
+                      value={form.transactionType}
+                      onChange={(transactionType) =>
+                        set({
+                          transactionType,
+                          modelChoice: "",
+                          commissionPlan: "",
+                          // Rentals and sales offer different subcategories.
+                          ...(subcategoryAllowed(subcategory, transactionType) ? {} : { subcategoryId: "", itemType: "" }),
+                        })
+                      }
+                      options={category.transactionTypes.map((t) => ({
+                        value: t,
+                        label: t === "rent" ? "For rent" : "For sale",
+                        description: t === "rent" ? "Monthly or periodic deal" : "One-time sale",
+                      }))}
+                    />
+                  </FormField>
+                )}
+
                 {category && (
-                  <>
-                    <FormField label="Subcategory" required>
-                      <SelectInput icon={ListChecks} required aria-invalid={!form.subcategoryId} value={form.subcategoryId}
-                        onChange={(e) => set({ subcategoryId: e.target.value, itemType: "" })}>
-                        <option value="">Select subcategory</option>
-                        {category.subcategories.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-                      </SelectInput>
-                    </FormField>
-                    {subcategory && (
-                      <FormField label="Item type" required>
-                        <SelectInput icon={Boxes} required aria-invalid={!form.itemType} value={form.itemType} onChange={(e) => set({ itemType: e.target.value })}>
-                          <option value="">Select item type</option>
-                          {subcategory.itemTypes.map((t) => <option key={t} value={t}>{t}</option>)}
-                        </SelectInput>
-                      </FormField>
-                    )}
-                    <FormField label="Transaction type">
-                      <SegmentedControl
-                        value={form.transactionType}
-                        onChange={(transactionType) => set({ transactionType })}
-                        options={category.transactionTypes.map((t) => ({
-                          value: t,
-                          label: t === "rent" ? "For rent" : "For sale",
-                          description: t === "rent" ? "Monthly or periodic deal" : "One-time sale",
-                          icon: Home,
-                        }))}
-                      />
-                    </FormField>
-                  </>
+                  <FormField label={spec.subcategoryLabel || "Subcategory"} required>
+                    <div className="flex flex-wrap gap-2">
+                      {category.subcategories.filter((s) => subcategoryAllowed(s, form.transactionType)).map((s) => {
+                        const active = form.subcategoryId === s.id;
+                        return (
+                          <button
+                            key={s.id}
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() => set({ subcategoryId: s.id, itemType: s.custom ? form.itemType : "" })}
+                            className={`rounded-full border px-3.5 py-2 text-xs font-bold transition ${active ? "border-brand bg-brand text-white" : "border-line bg-surface text-ink-soft hover:border-brand/40 hover:text-brand"}`}
+                          >
+                            {s.name}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </FormField>
+                )}
+
+                {subcategory?.custom && (
+                  <FormField label="Describe it" required hint="Your own subcategory, shown on the listing.">
+                    <TextInput icon={ListChecks} value={form.itemType} maxLength={120} aria-invalid={!form.itemType.trim()} onChange={(e) => set({ itemType: e.target.value })} />
+                  </FormField>
                 )}
               </div>
             )}
 
+            {/* -------------------------------------------- 1 filters & location */}
             {step === 1 && (
+              <div className="space-y-5">
+                <div className="space-y-4 rounded-xl border border-line bg-panel/60 p-4">
+                  <p className="text-sm font-bold text-ink">Location (public)</p>
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <FormField label="Country">
+                      <TextInput icon={Lock} value="Rwanda" disabled readOnly />
+                    </FormField>
+                    <FormField label="City / Province" required>
+                      <SelectInput icon={MapPin} value={form.location.province} aria-invalid={!form.location.province} onChange={(e) => setLocation({ province: e.target.value, district: "", sector: "" })}>
+                        <option value="">Select city / province</option>
+                        {administrativeUnits.provinces.map((p) => <option key={p.name} value={p.name}>{p.name}</option>)}
+                      </SelectInput>
+                    </FormField>
+                    <FormField label="District" required>
+                      <SelectInput disabled={!selectedProvince} value={form.location.district} aria-invalid={Boolean(selectedProvince) && !form.location.district} onChange={(e) => setLocation({ district: e.target.value, sector: "" })}>
+                        <option value="">Select district</option>
+                        {(selectedProvince?.districts || []).map((d) => <option key={d.name} value={d.name}>{d.name}</option>)}
+                      </SelectInput>
+                    </FormField>
+                    <FormField label="Sector" required>
+                      <SelectInput disabled={!selectedDistrict} value={form.location.sector} aria-invalid={Boolean(selectedDistrict) && !form.location.sector} onChange={(e) => setLocation({ sector: e.target.value })}>
+                        <option value="">Select sector</option>
+                        {(selectedDistrict?.sectors || []).map((s) => <option key={s} value={s}>{s}</option>)}
+                      </SelectInput>
+                    </FormField>
+                  </div>
+                  {kigaliPlaces ? (
+                    <FormField label="Famous place in Kigali" hint="Pick from the list for this district, or type your own place if it is not listed.">
+                      <TextInput icon={MapPin} list="famous-places" value={form.location.famousPlace} maxLength={120} onChange={(e) => setLocation({ famousPlace: e.target.value })} />
+                      <datalist id="famous-places">
+                        {kigaliPlaces.map((p) => <option key={p} value={p} />)}
+                      </datalist>
+                    </FormField>
+                  ) : (
+                    <FormField label="Famous place / landmark (optional)" hint="A well-known place nearby, shown publicly.">
+                      <TextInput icon={MapPin} value={form.location.famousPlace} maxLength={120} onChange={(e) => setLocation({ famousPlace: e.target.value })} />
+                    </FormField>
+                  )}
+                </div>
+
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <FormField label={priceLabel} required hint={priceInWords(form.price) || "Figure, in Rwandan francs."}>
+                    <TextInput icon={Banknote} type="number" min="1" inputMode="numeric" aria-invalid={!(Number(form.price) > 0)} value={form.price || ""} onChange={(e) => set({ price: e.target.value === "" ? 0 : Number(e.target.value) })} />
+                  </FormField>
+                  <FormField label={spec.quantity?.label || "Units / listings"} required hint={Number(form.quantity) > maxUnits ? `At most ${maxUnits} per posting.` : spec.quantity?.hint}>
+                    <TextInput type="number" min="1" max={maxUnits} aria-invalid={Number(form.quantity) > maxUnits || Number(form.quantity) < 1} value={form.quantity} onChange={(e) => set({ quantity: e.target.value === "" ? "" : Number(e.target.value) })} />
+                  </FormField>
+                </div>
+
+                {visibleFields.length > 0 && (
+                  <div className="space-y-4 rounded-xl border border-line bg-panel/60 p-4">
+                    <p className="text-sm font-bold text-ink">Filters & specifications (public)</p>
+                    <div className="grid gap-4 sm:grid-cols-2">
+                      {visibleFields.map((field) => (
+                        <AttributeInput key={field.key} field={field} value={form.attributes[field.key]} onChange={(v) => setAttribute(field.key, v)} />
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {decisionError && <p role="alert" className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-red-700">{decisionError}</p>}
+              </div>
+            )}
+
+            {/* ---------------------------------------------- 2 details & media */}
+            {step === 2 && (
+              <div className="space-y-4">
+                <FormField label={spec.titleLabel || "Listing title"} required>
+                  <TextInput icon={FileCheck2} minLength={3} maxLength={160} aria-invalid={form.title.trim().length < 3} value={form.title} onChange={(e) => set({ title: e.target.value })} />
+                </FormField>
+                <FormField
+                  label={`Description (max ${DESCRIPTION_MAX_WORDS} words)`}
+                  error={words > DESCRIPTION_MAX_WORDS ? `${words} words — shorten it to ${DESCRIPTION_MAX_WORDS}.` : null}
+                  hint={`${words} / ${DESCRIPTION_MAX_WORDS} words${spec.descriptionHint ? ` · ${spec.descriptionHint}` : ""}`}
+                >
+                  <TextareaInput rows={6} value={form.description} aria-invalid={words > DESCRIPTION_MAX_WORDS} onChange={(e) => set({ description: e.target.value })} />
+                </FormField>
+
+                <FileUploadBox
+                  label={`${spec.media.imagesLabel || "Images"} (max ${spec.media.maxImages})`}
+                  hint={spec.media.imagesRequired ? "At least one photo is required" : "Optional"}
+                  accept="image/*"
+                  multiple
+                  count={form.images.length}
+                  uploading={uploading === "image"}
+                  onChange={(e) => handleUpload(e, "image")}
+                />
+                {form.images.length > 0 && (
+                  <div className="flex flex-wrap gap-2">
+                    {form.images.map((m) => (
+                      <span key={m.publicId} className="relative">
+                        <img src={m.url} alt="" className="h-20 w-20 rounded-xl object-cover shadow-soft" />
+                        <button type="button" aria-label="Remove image" onClick={() => removeMedia("images", m.publicId)} className="absolute -right-1.5 -top-1.5 grid h-6 w-6 place-items-center rounded-full bg-ink text-white shadow">
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                <FileUploadBox
+                  label={`${spec.media.documentsLabel} (max ${spec.media.maxDocuments})`}
+                  hint={spec.media.documentsRequired ? "Required · PDF, Word or image, up to 2.5MB each" : "Optional · PDF, Word or image, up to 2.5MB each"}
+                  accept="application/pdf,.doc,.docx,image/*"
+                  multiple
+                  count={form.documents.length}
+                  uploading={uploading === "document"}
+                  onChange={(e) => handleUpload(e, "document")}
+                />
+                {form.documents.length > 0 && (
+                  <ul className="grid gap-1.5">
+                    {form.documents.map((d) => (
+                      <li key={d.publicId} className="flex items-center justify-between gap-3 rounded-lg border border-line bg-surface px-3 py-2 text-sm">
+                        <span className="inline-flex min-w-0 items-center gap-2 font-semibold text-ink">
+                          <FileText className="h-4 w-4 shrink-0 text-brand" />
+                          <span className="truncate">{d.name || "Attachment"}</span>
+                        </span>
+                        <button type="button" aria-label="Remove document" onClick={() => removeMedia("documents", d.publicId)} className="text-ink-faint hover:text-red-600">
+                          <X className="h-4 w-4" />
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                <p className="text-xs font-semibold text-ink-faint">Video upload is coming soon; for now, add a link to a video in the description.</p>
+              </div>
+            )}
+
+            {/* ---------------------------------------- 3 after token payment */}
+            {step === 3 && (
               <div className="space-y-4">
                 <FormField label="You are the">
                   <SegmentedControl
@@ -407,312 +774,222 @@ export default function NewListingPage() {
                   />
                 </FormField>
                 {form.ownerType !== "owner" && (
-                  <div className="grid gap-4 sm:grid-cols-2">
-                    <FormField label="Representative name">
-                      <TextInput icon={User} value={form.representative.name}
-                        onChange={(e) => set({ representative: { ...form.representative, name: e.target.value } })} />
-                    </FormField>
-                    <FormField label="Representative phone">
-                      <TextInput icon={Phone} value={form.representative.phone}
-                        onChange={(e) => set({ representative: { ...form.representative, phone: e.target.value } })} />
-                    </FormField>
-                  </div>
-                )}
-                <div className="grid gap-4 sm:grid-cols-3">
-                  <FormField label="Quantity / units" required>
-                    <TextInput icon={Boxes} type="number" min="1" value={form.quantity} onChange={(e) => set({ quantity: e.target.value })} />
-                  </FormField>
-                  <FormField label="Price (Rwf)" required>
-                    <TextInput icon={Banknote} type="number" min="1" required aria-invalid={!(form.price > 0)} value={form.price} onChange={(e) => set({ price: e.target.value })} />
-                  </FormField>
-                  <FormField label="Duration">
-                    <SelectInput icon={ListChecks} value={form.durationMonths} onChange={(e) => set({ durationMonths: e.target.value })}>
-                      {[1, 2, 3, 6, 12].map((m) => <option key={m} value={m}>{m} month(s)</option>)}
-                    </SelectInput>
-                  </FormField>
-                </div>
-
-                {isRealEstate && (
-                  <div className="space-y-4 rounded-xl border border-line bg-panel/60 p-4">
-                    <div>
-                      <h3 className="font-display font-bold text-ink">Real estate details</h3>
-                      <p className="mt-1 text-xs text-ink-soft">Fields specific to properties; other categories won’t ask for these details.</p>
-                    </div>
+                  <div className="space-y-3 rounded-xl border border-line bg-panel/60 p-4">
+                    <p className="text-sm font-bold text-ink">
+                      {form.ownerType === "manager" ? "Manager" : "Third party"} listing on the owner's behalf
+                    </p>
                     <div className="grid gap-4 sm:grid-cols-3">
-                      {[["bedrooms", "Bedrooms"], ["bathrooms", "Bathrooms"], ["toilets", "Toilets"], ["floor", "Floor"], ["sizeSqm", "Size (m²)"]].map(([key, label]) => (
-                        <FormField key={key} label={label}>
-                          <TextInput type="number" min="0" value={form.attributes[key] ?? ""} onChange={(e) => setAttribute(key, e.target.value === "" ? "" : Number(e.target.value))} />
-                        </FormField>
-                      ))}
-                      <FormField label="Property use">
-                        <SelectInput value={form.attributes.propertyUse || ""} onChange={(e) => setAttribute("propertyUse", e.target.value)}>
-                          <option value="">Select use</option><option value="residential">Residential</option><option value="commercial">Commercial</option><option value="agricultural">Agricultural</option><option value="mixed">Mixed use</option>
-                        </SelectInput>
+                      <FormField label="Full name" required>
+                        <TextInput icon={User} aria-invalid={!rep.name?.trim()} value={rep.name || ""} onChange={(e) => set({ representative: { ...rep, name: e.target.value } })} />
                       </FormField>
-                      <FormField label="Furnishing">
-                        <SelectInput value={form.attributes.furnishing || ""} onChange={(e) => setAttribute("furnishing", e.target.value)}>
-                          <option value="">Select furnishing</option><option value="furnished">Furnished</option><option value="part_furnished">Part furnished</option><option value="unfurnished">Unfurnished</option>
-                        </SelectInput>
+                      <FormField label="Phone (with country code)" required error={repInvalid.phone ? "Start with the country code, e.g. +250" : null}>
+                        <TextInput icon={Phone} type="tel" placeholder="+250 7XX XXX XXX" aria-invalid={repInvalid.phone || !rep.phone?.trim()} value={rep.phone || ""} onChange={(e) => set({ representative: { ...rep, phone: e.target.value } })} />
                       </FormField>
-                      <FormField label="Parking">
-                        <TextInput value={form.attributes.parking || ""} onChange={(e) => setAttribute("parking", e.target.value)} placeholder="e.g. 2 spaces" />
+                      <FormField label="Email" required error={repInvalid.email ? "Enter a valid email address" : null}>
+                        <TextInput icon={Mail} type="email" aria-invalid={repInvalid.email || !rep.email?.trim()} value={rep.email || ""} onChange={(e) => set({ representative: { ...rep, email: e.target.value } })} />
                       </FormField>
-                      <FormField label="Availability">
-                        <TextInput value={form.attributes.availability || ""} onChange={(e) => setAttribute("availability", e.target.value)} placeholder="e.g. Available now" />
-                      </FormField>
-                      {form.transactionType === "rent" && (
-                        <FormField label="Lease term">
-                          <TextInput value={form.attributes.leaseTerm || ""} onChange={(e) => setAttribute("leaseTerm", e.target.value)} placeholder="e.g. 12 months" />
-                        </FormField>
-                      )}
                     </div>
-                    <FormField label="Amenities" hint="Separate amenities with commas.">
-                      <TextInput value={(form.attributes.amenities || []).join(", ")} onChange={(e) => setAttribute("amenities", e.target.value.split(",").map((v) => v.trim()).filter(Boolean))} placeholder="Water, internet, security" />
-                    </FormField>
-                    <FormField label="Special features">
-                      <TextareaInput rows={2} value={form.attributes.specialFeatures || ""} onChange={(e) => setAttribute("specialFeatures", e.target.value)} />
-                    </FormField>
                   </div>
                 )}
-
-                {decision && (
-                  <div className={`rounded-xl border p-4 text-sm ${decision.decision.model === "A" ? "border-emerald-200 bg-emerald-50 text-emerald-800" : "border-amber-200 bg-amber-50 text-amber-800"}`}>
-                    <p className="font-display text-lg font-bold">Model {decision.decision.model}</p>
-                    <p className="mt-1">{decision.decision.reason}</p>
-                    {decision.listingFee && (
-                      <p className="mt-2">Listing fee: <strong>{money(decision.listingFee.total)}</strong> (VAT {money(decision.listingFee.vatPortion)})</p>
-                    )}
+                <div className="grid gap-4 sm:grid-cols-2">
+                  {spec.contact
+                    .filter((key) => !LOCATION_CONTACT_FIELDS.includes(key))
+                    .map((key) => {
+                      const isPhone = PHONE_CONTACT_FIELDS.includes(key);
+                      const isMail = EMAIL_CONTACT_FIELDS.includes(key);
+                      const thirdPartyStarted = Boolean(form.contact.thirdPartyName || form.contact.thirdPartyPhone || form.contact.thirdPartyEmail);
+                      const required =
+                        ["ownerName", "ownerPhone", "ownerEmail"].includes(key) ||
+                        (thirdPartyStarted && ["thirdPartyName", "thirdPartyPhone", "thirdPartyEmail"].includes(key)) ||
+                        (key === "keysManagerPhone" && Boolean(form.contact.keysManagerName?.trim()));
+                      const long = ["applicationMethod", "recruiterIntro", "portfolioDescription"].includes(key);
+                      const invalid = invalidPhones.includes(key) || invalidEmails.includes(key);
+                      return (
+                        <div key={key} className={long ? "sm:col-span-2" : ""}>
+                          <FormField
+                            label={contactLabel(spec, key) + (isPhone ? " (with country code)" : "")}
+                            required={required}
+                            error={invalid ? (isMail ? "Enter a valid email address" : "Start with the country code, e.g. +250 788 000 000") : null}
+                          >
+                            {long ? (
+                              <TextareaInput rows={3} value={form.contact[key] || ""} onChange={(e) => setContact(key, e.target.value)} />
+                            ) : (
+                              <TextInput
+                                icon={isPhone ? Phone : isMail ? Mail : User}
+                                type={isPhone ? "tel" : isMail ? "email" : "text"}
+                                placeholder={isPhone ? "+250 7XX XXX XXX" : undefined}
+                                aria-invalid={invalid || (required && !form.contact[key]?.trim())}
+                                value={form.contact[key] || ""}
+                                onChange={(e) => setContact(key, e.target.value)}
+                              />
+                            )}
+                          </FormField>
+                        </div>
+                      );
+                    })}
+                </div>
+                <div className="space-y-4 rounded-xl border border-line bg-panel/60 p-4">
+                  <p className="text-sm font-bold text-ink">Exact address</p>
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    {spec.contact
+                      .filter((key) => LOCATION_CONTACT_FIELDS.includes(key))
+                      .map((key) => (
+                        <div key={key} className={key === "mapsLink" ? "sm:col-span-2" : ""}>
+                          <FormField label={contactLabel(spec, key)} hint={key === "mapsLink" ? "Paste a Google Maps pin or WhatsApp location link." : null}>
+                            <TextInput icon={MapPin} value={form.location[key] || ""} onChange={(e) => setLocation({ [key]: e.target.value })} />
+                          </FormField>
+                        </div>
+                      ))}
                   </div>
-                )}
-                {decision?.decision?.eligibleForA && (
-                  <p className="rounded-xl border border-brand/30 bg-brand-50 px-4 py-3 text-sm font-semibold text-ink-soft">
-                    This listing qualifies for both Model A and Model B. You will choose between them on the next step.
-                  </p>
-                )}
+                </div>
               </div>
             )}
 
-            {step === 2 && (
+            {/* ---------------------------------------------- 4 verification */}
+            {step === 4 && (
+              <div className="space-y-4">
+                <FileUploadBox
+                  label="Ownership / authorization proof"
+                  hint="Required · title deed, invoice, power of attorney or authorization letter"
+                  accept="image/*,application/pdf"
+                  multiple
+                  count={form.ownershipProof.length}
+                  uploading={uploading === "proof"}
+                  onChange={(e) => handleUpload(e, "proof")}
+                />
+                <div className="rounded-xl border border-line bg-panel/60 p-4 text-sm text-ink-soft">
+                  <p className="font-bold text-ink">Identity verification</p>
+                  <p className="mt-1">
+                    National ID or passport, the live selfie and RDB registration (for companies) are collected once for your account, not per listing.
+                    The main email and phone you verify by OTP must match the owner contact details.
+                  </p>
+                  <Link href="/dashboard/owner" className="mt-2 inline-flex font-bold text-brand hover:underline">Check your verification status</Link>
+                </div>
+              </div>
+            )}
+
+            {/* ------------------------------------------------- 5 model & fee */}
+            {step === 5 && (
               <ModelSelection
                 decision={decision?.decision}
                 comparison={decision?.comparison}
-                durationMonths={form.durationMonths}
                 durationDiscounts={decision?.durationDiscounts || {}}
                 quantity={form.quantity}
                 categoryName={category?.name || "This category"}
-                value={form.modelChoice}
-                onChange={(modelChoice) => set({ modelChoice })}
-                onDurationChange={(durationMonths) => set({ durationMonths })}
+                form={form}
+                set={set}
               />
             )}
 
-            {step === 3 && (
+            {/* ------------------------------------------------- 6 declaration */}
+            {step === 6 && (
               <div className="space-y-4">
-                {isRealEstate ? (
-                  <div className="space-y-4 rounded-xl border border-line bg-panel/60 p-4">
-                    <p className="text-xs font-black uppercase tracking-wide text-brand">GENERAL PUBLIC INFORMATION</p>
-                    <p className="text-sm font-bold text-ink">Property location · Rwanda</p>
-                    <div className="grid gap-4 sm:grid-cols-3">
-                      <FormField label="Province / City" required>
-                        <SelectInput icon={MapPin} required value={form.location.province} onChange={(e) => set({ location: { ...form.location, province: e.target.value, district: "", sector: "", area: "" } })}>
-                          <option value="">Select province / city</option>{administrativeUnits.provinces.map((p) => <option key={p.name} value={p.name}>{p.name}</option>)}
-                        </SelectInput>
-                      </FormField>
-                      <FormField label="District" required>
-                        <SelectInput required disabled={!selectedProvince} value={form.location.district} onChange={(e) => set({ location: { ...form.location, district: e.target.value, sector: "", area: "" } })}>
-                          <option value="">Select district</option>{(selectedProvince?.districts || []).map((d) => <option key={d.name} value={d.name}>{d.name}</option>)}
-                        </SelectInput>
-                      </FormField>
-                      <FormField label="Sector" required>
-                        <SelectInput required disabled={!selectedDistrict} value={form.location.sector} onChange={(e) => set({ location: { ...form.location, sector: e.target.value, area: e.target.value ? `${e.target.value}, ${form.location.district}` : "" } })}>
-                          <option value="">Select sector</option>{(selectedDistrict?.sectors || []).map((sector) => <option key={sector} value={sector}>{sector}</option>)}
-                        </SelectInput>
-                      </FormField>
-                    </div>
-                    <FormField label="Famous place (optional)" hint="Enter a nearby landmark or custom place.">
-                      <TextInput value={form.location.famousPlace} onChange={(e) => set({ location: { ...form.location, famousPlace: e.target.value, area: e.target.value || (form.location.sector ? `${form.location.sector}, ${form.location.district}` : "") } })} />
-                    </FormField>
-                    <p className="pt-2 text-xs font-black uppercase tracking-wide text-brand">INFORMATION AVAILABLE AFTER TOKEN PAYMENT</p>
-                    <div className="grid gap-4 sm:grid-cols-3">
-                      <FormField label="UPI">
-                        <TextInput value={form.location.upi} onChange={(e) => set({ location: { ...form.location, upi: e.target.value } })} />
-                      </FormField>
-                      <FormField label="Street">
-                        <TextInput value={form.location.street} onChange={(e) => set({ location: { ...form.location, street: e.target.value } })} />
-                      </FormField>
-                      <FormField label="House no.">
-                        <TextInput value={form.location.houseNumber} onChange={(e) => set({ location: { ...form.location, houseNumber: e.target.value } })} />
-                      </FormField>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="space-y-3">
-                    <p className="text-xs font-black uppercase tracking-wide text-brand">GENERAL PUBLIC INFORMATION</p>
-                    <FormField label="Public area" hint="Shown to everyone. Keep exact address private." required>
-                    <SelectInput icon={MapPin} required aria-invalid={!form.location.area} value={form.location.area} onChange={(e) => set({ location: { ...form.location, area: e.target.value } })}>
-                      <option value="">Choose public area</option>{RWANDA_LOCATIONS.map((loc) => <option key={loc} value={loc}>{loc}</option>)}
-                    </SelectInput>
-                    </FormField>
-                  </div>
-                )}
-                <p className="text-xs font-black uppercase tracking-wide text-brand">INFORMATION AVAILABLE AFTER TOKEN PAYMENT</p>
-                <div className="grid gap-4 sm:grid-cols-2">
-                  <FormField label="Owner name" required>
-                    <TextInput icon={User} required aria-invalid={!form.contact.ownerName.trim()} value={form.contact.ownerName} onChange={(e) => set({ contact: { ...form.contact, ownerName: e.target.value } })} />
-                  </FormField>
-                  <FormField label="Owner phone" required>
-                    <TextInput icon={Phone} type="tel" placeholder="+250 7XX XXX XXX" aria-invalid={invalidOwnerPhone} value={form.contact.ownerPhone} onChange={(e) => set({ contact: { ...form.contact, ownerPhone: e.target.value } })} />
-                    {invalidOwnerPhone && <p role="alert" className="text-xs font-semibold text-red-700">Enter a valid Rwanda mobile number.</p>}
-                  </FormField>
-                  <FormField label="Keys manager name">
-                    <TextInput icon={User} value={form.contact.keysManagerName} onChange={(e) => set({ contact: { ...form.contact, keysManagerName: e.target.value } })} />
-                  </FormField>
-                  <FormField label="Keys manager phone">
-                    <TextInput icon={Phone} value={form.contact.keysManagerPhone} onChange={(e) => set({ contact: { ...form.contact, keysManagerPhone: e.target.value } })} />
-                  </FormField>
-                </div>
-              </div>
-            )}
-
-            {step === 4 && (
-              <div className="space-y-4">
-                <p className="text-xs font-black uppercase tracking-wide text-brand">GENERAL PUBLIC INFORMATION</p>
-                <FormField label="Title" required>
-                  <TextInput icon={FileCheck2} required minLength={3} aria-invalid={form.title.trim().length < 3} value={form.title} onChange={(e) => set({ title: e.target.value })} />
-                </FormField>
-                <FormField label="Description">
-                  <TextareaInput rows={4} value={form.description} onChange={(e) => set({ description: e.target.value })} />
-                </FormField>
-                <FormField label="Features" hint="Separate features with commas.">
-                  <TextInput icon={ListChecks} value={form.features.join(", ")}
-                    onChange={(e) => set({ features: e.target.value.split(",").map((s) => s.trim()).filter(Boolean) })} />
-                </FormField>
-                <FileUploadBox label="Images" hint="Upload at least one listing photo" accept="image/*" multiple count={form.images.length} uploading={uploading} onChange={(e) => handleUpload(e, "image")} />
-                {form.images.length > 0 && (
-                  <div className="flex flex-wrap gap-2">
-                    {form.images.map((m) => <img key={m.publicId} src={m.url} alt="" className="h-20 w-20 rounded-xl object-cover shadow-soft" />)}
-                  </div>
-                )}
-                <p className="pt-2 text-xs font-black uppercase tracking-wide text-brand">ADMIN-ONLY / NON-SHAREABLE INFORMATION</p>
-                <FileUploadBox label="Ownership or authorization document" hint="Required for review; private and admin-only" accept="image/*,application/pdf" multiple count={form.ownershipProof.length} uploading={uploading} onChange={(e) => handleUpload(e, "proof")} />
-              </div>
-            )}
-
-            {step === 5 && (
-              <div className="space-y-4">
-                <div className={`rounded-xl border p-4 ${agreementModel === "A" ? "border-emerald-200 bg-emerald-50" : "border-amber-200 bg-amber-50"}`}>
+                <div className={`rounded-xl border p-4 ${effectiveModel === "A" ? "border-emerald-200 bg-emerald-50" : "border-amber-200 bg-amber-50"}`}>
                   <p className="font-display text-lg font-bold text-ink">
-                    {agreementModel === "A" ? "Model A — Exclusive listing agreement" : "Model B — Paid listing agreement"}
+                    {effectiveModel === "A" ? "Declaration & agreement — Model A" : "Declaration, agreement & payment — Model B"}
                   </p>
-                  <div className="mt-2 grid gap-1 text-sm font-semibold text-ink-soft sm:grid-cols-2">
-                    {agreementModel === "A" ? (
-                      <>
-                        <span>Commission: <strong className="text-ink">{decision?.commissionPercent != null ? `${(decision.commissionPercent * 100).toFixed(1)}%` : "-"}</strong> of the final deal</span>
-                        <span>Exclusivity period: <strong className="text-ink">{form.durationMonths} month(s)</strong></span>
-                        <span>Listing fee: <strong className="text-ink">None</strong></span>
-                      </>
-                    ) : (
-                      <>
-                        <span>Listing fee: <strong className="text-ink">{decision?.listingFee ? money(decision.listingFee.total) : "-"}</strong> (VAT inclusive)</span>
-                        <span>Duration: <strong className="text-ink">{form.durationMonths} month(s)</strong></span>
-                        <span>Commission on a deal: <strong className="text-ink">None</strong></span>
-                      </>
-                    )}
-                  </div>
+                  <p className="mt-1 text-sm font-semibold text-ink-soft">All fields are mandatory. I confirm and agree that:</p>
                 </div>
 
-                <div className="rounded-xl border border-line bg-surface p-4">
-                  <p className="text-xs font-black uppercase tracking-wide text-brand">Agreement terms</p>
-                  <ol className="mt-3 grid gap-2.5 text-sm leading-relaxed text-ink-soft">
-                    {(AGREEMENT_TERMS[agreementModel] || []).map((term, i) => (
-                      <li key={term} className="flex gap-2.5">
-                        <span className="grid h-5 w-5 shrink-0 place-items-center rounded-full bg-panel text-[11px] font-black text-ink-soft">{i + 1}</span>
-                        <span>{term}</span>
-                      </li>
-                    ))}
-                  </ol>
-                  <p className="mt-3 border-t border-line pt-2 text-[11px] font-bold text-ink-faint">Agreement version {AGREEMENT_VERSION}</p>
-                </div>
+                <p className="text-xs font-semibold text-ink-faint">{checked.filter(Boolean).length} of {terms.length} ticked</p>
+                <ol className="grid gap-2">
+                  {terms.map((term, i) => (
+                    <li key={term}>
+                      <label className={`flex cursor-pointer items-start gap-3 rounded-xl border p-3 text-sm ${checked[i] ? "border-brand/40 bg-brand-50/60" : "border-line bg-surface"}`}>
+                        <input
+                          type="checkbox"
+                          className="mt-0.5 h-4 w-4 shrink-0 accent-brand"
+                          checked={Boolean(checked[i])}
+                          onChange={(e) => {
+                            const next = terms.map((_, j) => Boolean(checked[j]));
+                            next[i] = e.target.checked;
+                            set({ agreement: { ...form.agreement, checked: next } });
+                          }}
+                        />
+                        <span className="font-semibold leading-relaxed text-ink-soft">
+                          {term.includes("Terms & Regulations") ? (
+                            <>I accept the GetOwnerInfo <Link href="/terms" target="_blank" className="text-brand underline">Terms & Regulations</Link>.</>
+                          ) : term.includes("Privacy Policy") ? (
+                            <>I accept the GetOwnerInfo <Link href="/privacy" target="_blank" className="text-brand underline">Privacy Policy</Link>.</>
+                          ) : (
+                            term
+                          )}
+                        </span>
+                      </label>
+                    </li>
+                  ))}
+                </ol>
 
+                <p className="pt-2 text-xs font-black uppercase tracking-wide text-brand">Digital signing (required)</p>
                 <div className="grid gap-4 sm:grid-cols-2">
-                  <FormField label="Name of the person signing" required hint="The owner, or the representative authorised to sign.">
-                    <TextInput
-                      icon={User}
-                      required
-                      aria-invalid={!form.agreement.signatoryName.trim()}
-                      value={form.agreement.signatoryName}
-                      onChange={(e) => set({ agreement: { ...form.agreement, signatoryName: e.target.value } })}
-                    />
+                  <FormField label="Owner / representative name" required>
+                    <TextInput icon={User} aria-invalid={!form.agreement.signatoryName.trim()} value={form.agreement.signatoryName} onChange={(e) => set({ agreement: { ...form.agreement, signatoryName: e.target.value } })} />
                   </FormField>
-                  <FormField label="Digital signature" required hint="Type the same name exactly to sign.">
-                    <TextInput
-                      icon={FileCheck2}
-                      required
-                      aria-invalid={Boolean(form.agreement.signature) && !signatureMatches}
-                      value={form.agreement.signature}
-                      onChange={(e) => set({ agreement: { ...form.agreement, signature: e.target.value } })}
-                    />
-                    {form.agreement.signature && !signatureMatches && (
-                      <p role="alert" className="mt-1 text-xs font-semibold text-red-700">Your signature must match the signatory name exactly.</p>
-                    )}
-                    {signatureMatches && <p className="mt-1 text-xs font-semibold text-emerald-700">Signature matches.</p>}
+                  <FormField
+                    label="Signature (digital)"
+                    required
+                    error={form.agreement.signature && !signatureMatches ? "Your signature must match the name exactly." : null}
+                    hint={signatureMatches ? "Signature matches." : "Type the same name exactly to sign."}
+                  >
+                    <TextInput icon={FileCheck2} aria-invalid={Boolean(form.agreement.signature) && !signatureMatches} value={form.agreement.signature} onChange={(e) => set({ agreement: { ...form.agreement, signature: e.target.value } })} />
                   </FormField>
                 </div>
-
                 <div className="flex items-center justify-between gap-3 rounded-xl border border-line bg-panel/60 px-4 py-3 text-sm">
-                  <span className="font-bold text-ink-soft">Date of signature</span>
+                  <span className="font-bold text-ink-soft">Date</span>
                   <span className="font-bold text-ink">{new Date().toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" })}</span>
                 </div>
-
-                <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-line bg-surface p-4">
-                  <input
-                    type="checkbox"
-                    className="mt-0.5 h-4 w-4 shrink-0 accent-brand"
-                    checked={form.agreement.accepted}
-                    onChange={(e) => set({ agreement: { ...form.agreement, accepted: e.target.checked } })}
-                  />
-                  <span className="text-sm font-semibold text-ink-soft">
-                    I have read and accept the agreement above, and I confirm I am authorised to sign it.
-                    A copy will be emailed to this account.
-                  </span>
-                </label>
+                <p className="text-xs font-semibold text-ink-faint">
+                  Once signed, a complete copy is emailed to this account and kept in your documents, where you can print it. Agreement version {AGREEMENT_VERSION}.
+                </p>
               </div>
             )}
 
-            {step === 6 && (
+            {/* ------------------------------------------------------ 7 review */}
+            {step === 7 && (
               <div className="space-y-2 text-sm">
+                <Row k="Form" v={spec.formTitle} />
                 <Row k="Title" v={form.title} />
-                <Row k="Category" v={category?.name} />
-                <Row k="Transaction" v={form.transactionType} />
+                <Row k="Category" v={[category?.name, subcategory?.custom ? form.itemType : subcategory?.name].filter(Boolean).join(" · ")} />
+                {category?.transactionTypes.length > 1 && <Row k="Transaction" v={form.transactionType === "rent" ? "For rent" : "For sale"} />}
+                <Row k="Location" v={[form.location.sector, form.location.district, form.location.province].filter(Boolean).join(", ")} />
                 <Row k="Price" v={money(Number(form.price))} />
-                <Row k="Quantity" v={form.quantity} />
-                <Row k="Duration" v={`${form.durationMonths} month(s)`} />
-                <Row k="Model" v={decision ? `Model ${decision.decision.model}` : "-"} />
-                {decision?.listingFee && <Row k="Listing fee" v={`${money(decision.listingFee.total)} (Model B, payable)`} />}
-                {decision?.decision?.model === "A" && decision?.commissionPercent != null && <Row k="Commission rate" v={`${(decision.commissionPercent * 100).toFixed(1)}% if a deal closes`} />}
+                <Row k={spec.quantity?.label || "Units"} v={form.quantity} />
+                <Row k="Model" v={effectiveModel ? `Model ${effectiveModel}` : "-"} />
+                {effectiveModel === "B" && decision?.comparison?.modelB?.fee && (
+                  <Row k="Listing fee" v={`${money(decision.comparison.modelB.fee.total)} · ${decision.comparison.modelB.fee.tierLabel || ""} · ${form.durationMonths} month(s)`} />
+                )}
+                {effectiveModel === "A" && <Row k="Exclusivity" v={`${form.exclusivityDays} days from ${form.exclusivityStart}`} />}
+                {effectiveModel === "A" && form.commissionPlan && <Row k="Marketing fee" v={form.commissionPlan === "ongoing" ? "Ongoing — 8% monthly" : "One-time"} />}
                 <Row k="Images" v={`${form.images.length}`} />
+                <Row k="Documents" v={`${form.documents.length}`} />
                 <Row k="Ownership proof" v={`${form.ownershipProof.length}`} />
-                <Row k="Agreement" v={agreementSigned ? `Signed by ${form.agreement.signatoryName}` : "Not signed"} />
+                <Row k="Declaration" v={agreementSigned ? `Signed by ${form.agreement.signatoryName}` : "Not signed"} />
                 {missing.length > 0 && (
                   <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-amber-800">
                     <p className="font-bold">Missing before submit</p>
                     <p className="mt-1 text-xs">{missing.join(", ")}</p>
                   </div>
                 )}
+                {effectiveModel === "B" && (
+                  <p className="pt-2 text-xs font-semibold text-ink-faint">
+                    "Pay listing fee" takes you to AfriPay. After payment the listing goes to admin review (within 24 hours) and the receipt is emailed to you.
+                  </p>
+                )}
               </div>
             )}
           </FormSection>
 
-          <div className="flex items-center justify-between gap-3">
-            <button className="btn-outline" disabled={step === 0} onClick={() => setStep((s) => s - 1)}>Back</button>
-            <div className="flex gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <button className="btn-outline" disabled={step === 0} onClick={() => goTo(step - 1)}>Back</button>
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              {!canNext && stepHint && <span className="text-xs font-semibold text-red-700">{stepHint}</span>}
               {step < STEPS.length - 1 ? (
-                <button className="btn-primary" disabled={!canNext} onClick={() => setStep((s) => s + 1)}>Next</button>
+                <button className="btn-primary" disabled={!canNext} onClick={() => goTo(step + 1)}>Next</button>
               ) : (
                 <>
-                  <button className="btn-outline" disabled={submitting} onClick={() => submit(true)}>{draftId ? "Save changes" : "Save draft"}</button>
-                  <SubmitButton loading={submitting} disabled={missing.length > 0 || invalidOwnerPhone || !decision} onClick={() => submit(false)}>
-                    {submitting ? "Processing..." : decision?.decision?.model === "B" ? "Continue to checkout" : "Submit for approval"}
+                  <button className="btn-outline" disabled={submitting} onClick={() => submit(true)}>Save draft</button>
+                  <SubmitButton loading={submitting} disabled={missing.length > 0 || !decision} onClick={() => submit(false)}>
+                    {submitting ? "Processing..." : effectiveModel === "B" ? "Pay listing fee" : "Submit for approval"}
                   </SubmitButton>
                 </>
               )}
@@ -728,20 +1005,92 @@ export default function NewListingPage() {
             </div>
             <div className="space-y-2 text-sm">
               <Row k="Category" v={category?.name || "-"} />
-              <Row k="Price" v={form.price ? money(Number(form.price)) : "-"} />
-              <Row k="Area" v={form.location.area || "-"} />
+              <Row k="Price" v={Number(form.price) ? money(Number(form.price)) : "-"} />
+              <Row k="Area" v={form.location.sector ? `${form.location.sector}, ${form.location.district}` : "-"} />
               <Row k="Images" v={String(form.images.length)} />
               <Row k="Proof" v={String(form.ownershipProof.length)} />
             </div>
             {decision && (
-              <div className={`rounded-xl p-3 text-sm ${decision.decision.model === "A" ? "bg-emerald-50 text-emerald-800" : "bg-amber-50 text-amber-800"}`}>
-                <p className="font-bold">Model {decision.decision.model}</p>
-                <p className="mt-1 text-xs">{decision.decision.reason}</p>
+              <div className={`rounded-xl p-3 text-sm ${effectiveModel === "A" ? "bg-emerald-50 text-emerald-800" : "bg-amber-50 text-amber-800"}`}>
+                <p className="font-bold">{effectiveModel ? `Model ${effectiveModel}` : "Model A or B — your choice"}</p>
+                {effectiveModel === "B" && decision.comparison?.modelB?.fee && (
+                  <p className="mt-1 text-xs">Listing fee {money(decision.comparison.modelB.fee.total)} for {form.durationMonths} month(s)</p>
+                )}
+                {effectiveModel !== "B" && <p className="mt-1 text-xs">{decision.decision.eligibilityReason}</p>}
               </div>
             )}
           </div>
         </aside>
       </div>
+    </div>
+  );
+}
+
+/** One category-specific field, rendered from its form definition. */
+function AttributeInput({ field, value, onChange }) {
+  const empty = value == null || value === "" || (Array.isArray(value) && !value.length);
+  const wide = field.type === "chips" || field.type === "textarea";
+  const control = (() => {
+    switch (field.type) {
+      case "select":
+        return (
+          <SelectInput value={value || ""} aria-invalid={field.required && empty} onChange={(e) => onChange(e.target.value)}>
+            <option value="">Select</option>
+            {field.options.map((o) => <option key={o} value={o}>{o}</option>)}
+          </SelectInput>
+        );
+      case "yesno":
+        return (
+          <div className="flex gap-2">
+            {["Yes", "No"].map((o) => (
+              <button
+                key={o}
+                type="button"
+                aria-pressed={value === o}
+                onClick={() => onChange(o)}
+                className={`flex-1 rounded-xl border px-3 py-2.5 text-sm font-bold transition ${value === o ? "border-brand bg-brand text-white" : "border-line bg-surface text-ink-soft hover:border-brand/40"}`}
+              >
+                {o}
+              </button>
+            ))}
+          </div>
+        );
+      case "chips": {
+        const picked = Array.isArray(value) ? value : [];
+        return (
+          <div className={`flex flex-wrap gap-1.5 rounded-xl ${field.required && empty ? "ring-1 ring-red-300 p-1.5" : ""}`}>
+            {field.options.map((o) => {
+              const active = picked.includes(o);
+              return (
+                <button
+                  key={o}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => onChange(active ? picked.filter((v) => v !== o) : [...picked, o])}
+                  className={`rounded-full border px-3 py-1.5 text-xs font-bold transition ${active ? "border-brand bg-brand text-white" : "border-line bg-surface text-ink-soft hover:border-brand/40 hover:text-brand"}`}
+                >
+                  {o}
+                </button>
+              );
+            })}
+          </div>
+        );
+      }
+      case "textarea":
+        return <TextareaInput rows={3} value={value || ""} onChange={(e) => onChange(e.target.value)} />;
+      case "number":
+        return <TextInput type="number" min="0" value={value ?? ""} onChange={(e) => onChange(e.target.value === "" ? "" : Number(e.target.value))} />;
+      case "date":
+        return <TextInput type="date" min={new Date().toISOString().slice(0, 10)} aria-invalid={field.required && empty} value={value || ""} onChange={(e) => onChange(e.target.value)} />;
+      default:
+        return <TextInput value={value || ""} placeholder={field.placeholder} maxLength={200} onChange={(e) => onChange(e.target.value)} />;
+    }
+  })();
+  return (
+    <div className={wide ? "sm:col-span-2" : ""}>
+      <FormField label={field.label} required={field.required} hint={field.hint}>
+        {control}
+      </FormField>
     </div>
   );
 }

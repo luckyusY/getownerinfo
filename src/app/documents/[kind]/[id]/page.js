@@ -1,4 +1,5 @@
 import { notFound, redirect } from "next/navigation";
+import { RENT_COMMISSION_PLANS } from "@/data/listingForms";
 import { connectDB } from "@/lib/db";
 import Payment from "@/models/Payment";
 import Commission from "@/models/Commission";
@@ -41,7 +42,7 @@ const KINDS = {
 const PAYMENT_LABEL = {
   listing_fee: "Listing fee",
   token_fee: "Contact unlock token",
-  commission: "Commission settlement",
+  commission: "Marketing Fee settlement",
   penalty: "Penalty settlement",
   seeker_post: "Request posting fee",
   seeker_view: "Request view token",
@@ -116,7 +117,7 @@ async function resolveReceipt({ id, session, isAdmin }) {
       { label: "Payment method", value: payment.method || payment.provider || "—" },
       { label: "Provider reference", value: payment.providerRef || "—" },
       ...(payment.listing?.title ? [{ label: "Listing", value: payment.listing.title }] : []),
-      ...(payment.tier ? [{ label: "Tier", value: payment.tier }] : []),
+      ...(payment.tier ? [{ label: "Token pack", value: payment.tier }] : []),
     ],
     footnote: (
       <p>
@@ -150,12 +151,12 @@ async function resolveInvoice({ id, session, isAdmin }) {
   const settled = commission.status === "paid" || commission.status === "waived";
 
   return {
-    kindLabel: "Commission invoice",
-    title: `Commission on a ${commission.dealOutcome} deal`,
+    kindLabel: "Marketing Fee invoice",
+    title: `Marketing Fee on a ${commission.dealOutcome} deal`,
     docNumber: docNumber("INV", commission._id.toString(), commission.createdAt),
     issuedOn: formatDate(commission.createdAt),
     backHref: "/dashboard/invoices",
-    backLabel: "Invoices & commissions",
+    backLabel: "Invoices & marketing fees",
     meta: [
       { label: "Billed to", value: owner?.name || "—" },
       { label: "Account", value: owner?.email || owner?.phone || "—" },
@@ -178,7 +179,7 @@ async function resolveInvoice({ id, session, isAdmin }) {
     ) : (
       <p>
         Payable by the due date above. New exclusive (Model A) listings on this account are
-        blocked while a commission invoice is outstanding, and an overdue invoice attracts a
+        blocked while a marketing fee invoice is outstanding, and an overdue invoice attracts a
         penalty.
       </p>
     ),
@@ -186,7 +187,7 @@ async function resolveInvoice({ id, session, isAdmin }) {
       <AmountTable
         rows={[
           {
-            label: "Commission",
+            label: "Marketing Fee",
             value: formatRwf(net),
             hint: `${((commission.commissionPercent || 0) * 100).toFixed(1)}% of ${formatRwf(commission.finalAmount)}, excluding VAT`,
           },
@@ -236,7 +237,7 @@ async function resolveUnlock({ id, session, isAdmin }) {
       { label: "Account", value: buyer?.email || buyer?.phone || "—" },
       { label: "Unlocked on", value: formatDate(unlock.at) },
       { label: "Token paid", value: formatRwf(unlock.amountPaid) },
-      ...(unlock.tier ? [{ label: "Tier", value: unlock.tier }] : []),
+      ...(unlock.tier ? [{ label: "Unlocked with", value: unlock.tier }] : []),
       {
         label: "Listing status",
         value: stillLive ? "Live" : `No longer listed (${String(listing.status).replace(/_/g, " ")})`,
@@ -264,16 +265,34 @@ function ContactBlock({ revealed, listingId, unlockId }) {
   const where = revealed.exactLocation || {};
 
   const people = [
-    ["Owner", c.ownerName, c.ownerPhone],
-    ["Keys manager", c.keysManagerName, c.keysManagerPhone],
-    ["Other contact", c.thirdPartyContact, null],
+    ["Owner", c.ownerName, c.ownerPhone, c.ownerEmail],
+    ...(revealed.representative
+      ? [[`Representative (${revealed.representative.role})`, revealed.representative.name, revealed.representative.phone, revealed.representative.email]]
+      : []),
+    ["WhatsApp", null, c.whatsapp],
+    ["Second phone", null, c.ownerPhone2],
+    ["Company / manager representative", c.managerName, null],
+    ["Keys manager / caretaker", c.keysManagerName, c.keysManagerPhone, c.keysManagerEmail],
+    ["Third party", c.thirdPartyName || c.thirdPartyContact, c.thirdPartyPhone, c.thirdPartyEmail],
   ].filter(([, name, phone]) => name || phone);
+
+  // Everything else the form unlocked, as written by the owner.
+  const extras = [
+    ["Company", c.companyName],
+    ["TIN", c.tin],
+    ["Application method", c.applicationMethod],
+    ["Application link", c.applicationLink],
+    ["Recruiter introduction", c.recruiterIntro],
+    ["Portfolio", c.portfolioLinks],
+    ["Portfolio description", c.portfolioDescription],
+  ].filter(([, v]) => v);
 
   const address = [
     ["Area", where.area],
     ["Street", where.street],
     ["House number", where.houseNumber],
     ["UPI", where.upi],
+    ["Map / location link", where.mapsLink],
   ].filter(([, v]) => v);
 
   return (
@@ -285,7 +304,7 @@ function ContactBlock({ revealed, listingId, unlockId }) {
         </p>
       ) : (
         <dl className="mt-3 space-y-2.5">
-          {people.map(([role, name, phone]) => (
+          {people.map(([role, name, phone, email]) => (
             <div key={role} className="rounded-xl bg-panel px-4 py-3">
               <dt className="text-[11px] font-black uppercase tracking-wide text-ink-faint">
                 {role}
@@ -302,6 +321,24 @@ function ContactBlock({ revealed, listingId, unlockId }) {
                   </a>
                 </dd>
               )}
+              {email && (
+                <dd className="mt-0.5">
+                  <a href={`mailto:${email}`} className="inline-flex min-h-11 items-center font-bold text-brand underline">
+                    {email}
+                  </a>
+                </dd>
+              )}
+            </div>
+          ))}
+        </dl>
+      )}
+
+      {extras.length > 0 && (
+        <dl className="mt-4 grid gap-x-8 gap-y-2 sm:grid-cols-2">
+          {extras.map(([label, value]) => (
+            <div key={label} className="border-b border-line pb-2">
+              <dt className="text-[11px] font-black uppercase tracking-wide text-ink-faint">{label}</dt>
+              <dd className="mt-0.5 whitespace-pre-line break-words text-sm font-bold text-ink">{value}</dd>
             </div>
           ))}
         </dl>
@@ -390,10 +427,17 @@ async function resolveAgreement({ id, session, isAdmin }) {
       ...(isModelA
         ? [
             {
-              label: "Commission rate",
-              value: `${((agreement.commissionPercent ?? 0) * 100).toFixed(1)}% of the final deal amount`,
+              label: "Marketing Fee",
+              value: agreement.commissionPlan
+                ? `${RENT_COMMISSION_PLANS[agreement.commissionPlan]?.label || agreement.commissionPlan}: ${RENT_COMMISSION_PLANS[agreement.commissionPlan]?.lines.join("; ") || ""}`
+                : `${((agreement.commissionPercent ?? 0) * 100).toFixed(1)}% of the final deal amount`,
             },
-            { label: "Exclusivity period", value: `${agreement.exclusivityMonths} month(s)` },
+            {
+              label: "Exclusivity period",
+              value: agreement.exclusivityDays
+                ? `${agreement.exclusivityDays} days${agreement.exclusivityStart ? ` from ${formatDate(agreement.exclusivityStart)}` : ""}`
+                : `${agreement.exclusivityMonths} month(s)`,
+            },
           ]
         : [
             { label: "Listing fee", value: `${formatRwf(agreement.listingFeeTotal)} (VAT inclusive)` },

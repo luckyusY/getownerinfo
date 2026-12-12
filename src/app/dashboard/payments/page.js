@@ -15,7 +15,7 @@ export const dynamic = "force-dynamic";
 const TYPE_LABEL = {
   listing_fee: "Listing fee",
   token_fee: "Contact unlock",
-  commission: "Commission",
+  commission: "Marketing Fee",
   penalty: "Penalty",
   seeker_post: "Request posting fee",
   seeker_view: "Request view token",
@@ -39,7 +39,7 @@ export default async function PaymentHistoryPage() {
     <div>
       <PageHeader eyebrow="Payments"
         title="Payment history"
-        subtitle="Every listing fee, contact unlock, commission and penalty charged to this account."
+        subtitle="Every listing fee, contact unlock, marketing fee and penalty charged to this account."
       />
 
       <div className="mt-6 grid gap-4 sm:grid-cols-3">

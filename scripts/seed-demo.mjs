@@ -17,6 +17,7 @@ import mongoose from "mongoose";
 import bcrypt from "bcryptjs";
 import { evaluateModel } from "../src/lib/eligibility.js";
 import { computeListingFee, computeCommission } from "../src/lib/pricing.js";
+import { pickFeeTier } from "../src/data/listingForms.js";
 
 const uri = process.env.MONGODB_URI;
 if (!uri) {
@@ -122,82 +123,112 @@ async function main() {
   const defs = [
     // Model A-qualified real estate (rent >= 1.5M threshold, single unit).
     {
-      key: "re-apartment", o: 0, cat: "real-estate", sub: "residential", item: "Apartment",
+      key: "re-apartment", o: 0, cat: "real-estate", sub: "apartment", where: ["Gasabo", "Kimironko"],
       txn: "rent", price: 1_800_000, qty: 1, months: 3, status: "active", managed: true,
       title: "Modern 3-bedroom apartment in Kimironko", area: "Kimironko, Gasabo",
       attributes: {
-        bedrooms: 3, bathrooms: 2, toilets: 2, floor: 2, sizeSqm: 140,
-        propertyUse: "residential", furnishing: "part_furnished", parking: "2 spaces",
-        availability: "Available now", leaseTerm: "12 months",
-        amenities: ["Water tank", "Internet", "24/7 security"],
-        specialFeatures: "Balcony with city view",
+        bedrooms: "3", bathrooms: "2", toilets: "2", floor: "2", sizeSqm: 140,
+        propertyUse: "Residential", furnishing: "Semi-Furnished", parking: "Yes",
+        availability: "Immediate", leaseTerm: "Long-Term",
+        amenities: ["Water", "Internet", "Security"],
+        specialFeatures: ["Balcony"],
       },
     },
     {
-      key: "re-house", o: 0, cat: "real-estate", sub: "residential", item: "House",
+      key: "re-house", o: 0, cat: "real-estate", sub: "house-villa", where: ["Gasabo", "Remera"],
       txn: "sale", price: 75_000_000, qty: 1, months: 6, status: "pending_approval", managed: true,
       title: "4-bedroom house with garden, Nyarutarama", area: "Nyarutarama, Gasabo",
       attributes: {
-        bedrooms: 4, bathrooms: 3, toilets: 4, sizeSqm: 320,
-        propertyUse: "residential", furnishing: "unfurnished", parking: "4 spaces",
-        availability: "Available now", amenities: ["Garden", "Borehole"],
-        specialFeatures: "Standby generator",
+        bedrooms: "4", bathrooms: "3", toilets: "4", sizeSqm: 320,
+        propertyUse: "Residential", furnishing: "Unfurnished", parking: "Yes",
+        availability: "Immediate", amenities: ["Parking", "Water", "Power Backup"],
+        specialFeatures: ["Garden", "Backup Power"],
       },
     },
     {
-      key: "re-studio", o: 1, cat: "real-estate", sub: "residential", item: "Studio",
+      key: "re-studio", o: 1, cat: "real-estate", sub: "studio-room", where: ["Nyarugenge", "Nyamirambo"],
       txn: "rent", price: 800_000, qty: 1, months: 1, status: "active",
       title: "Cozy studio near downtown", area: "Nyamirambo, Nyarugenge",
       attributes: {
-        bedrooms: 1, bathrooms: 1, toilets: 1, sizeSqm: 45,
-        propertyUse: "residential", furnishing: "furnished",
-        availability: "Available now", leaseTerm: "6 months",
+        bedrooms: "Studio", bathrooms: "1", toilets: "1", sizeSqm: 45,
+        propertyUse: "Residential", furnishing: "Furnished",
+        availability: "Immediate", leaseTerm: "Short-Term",
         amenities: ["Water", "Internet"],
       },
     },
     // The DRAFT deliverable: reopened, completed and submitted during the demo.
     {
-      key: "re-plot-draft", o: 0, cat: "real-estate", sub: "land", item: "Residential Plot",
+      key: "re-plot-draft", o: 0, cat: "real-estate", sub: "land-plot", where: ["Kicukiro", "Kanombe"],
       txn: "sale", price: 25_000_000, qty: 1, months: 1, status: "draft",
       title: "Residential plot in Kanombe (draft)", area: "Kanombe, Kicukiro",
-      attributes: { sizeSqm: 600, propertyUse: "residential" },
+      attributes: { sizeSqm: 600, propertyUse: "Residential" },
     },
     {
-      key: "veh-prado", o: 1, cat: "vehicles", sub: "cars", item: "SUV",
+      key: "veh-prado", o: 1, cat: "vehicles", sub: "cars", where: ["Kicukiro", "Kicukiro"],
       txn: "sale", price: 18_000_000, qty: 1, months: 1, status: "sold",
       title: "Toyota Land Cruiser Prado 2018", area: "Kicukiro",
     },
     {
-      key: "veh-vitz", o: 2, cat: "vehicles", sub: "cars", item: "Hatchback",
+      key: "veh-vitz", o: 2, cat: "vehicles", sub: "cars", where: ["Gasabo", "Remera"],
+      attributes: { brand: "Toyota", model: "Vitz", year: 2015, mileageKm: 98000, fuel: "Petrol", transmission: "Automatic", bodyType: "Sedan", condition: "Used", steering: "Right" },
       txn: "sale", price: 6_500_000, qty: 1, months: 2, status: "active",
       title: "Toyota Vitz 2015, clean", area: "Remera, Gasabo",
     },
     {
-      key: "app-fridge", o: 2, cat: "home-appliances", sub: "kitchen", item: "Fridge",
+      key: "app-fridge", o: 2, cat: "home-appliances", sub: "refrigerators", where: ["Gasabo", "Kacyiru"],
+      attributes: { brand: "LG", condition: "Used", powerType: "Electric", warranty: "No", colorStyle: "Silver" },
       txn: "sale", price: 450_000, qty: 1, months: 1, status: "active",
       title: "LG double-door fridge, barely used", area: "Kacyiru",
     },
     // Furniture at the 3M threshold -> Model A eligible.
     {
-      key: "fur-desk", o: 0, cat: "home-office-furniture", sub: "office-furniture", item: "Desk",
+      key: "fur-desk", o: 0, cat: "home-office-furniture", sub: "office-furniture", where: ["Gasabo", "Kimihurura"],
+      attributes: { material: "Wood", condition: "New", assemblyRequired: "No", colorStyle: "Walnut" },
       txn: "sale", price: 3_500_000, qty: 1, months: 1, status: "active", managed: true,
       title: "Executive office desk set", area: "Kigali Heights",
     },
     {
-      key: "biz-restaurant", o: 1, cat: "business-industry", sub: "business-sale", item: "Running Business",
+      key: "biz-restaurant", o: 1, cat: "business-industry", sub: "food-business", where: ["Gasabo", "Kimihurura"],
+      attributes: { businessType: "Restaurant", sizeCapacity: "60 seats, 9 staff", equipmentIncluded: "Yes", operationalStatus: "Running", role: "Owner" },
       txn: "sale", price: 12_000_000, qty: 1, months: 3, status: "active",
       title: "Running restaurant for sale", area: "Kimihurura",
     },
-    // Model B-ONLY deliverable: resellers are forced to Model B by category rule.
+    // Model B by the multi-unit rule: five vehicles on one posting.
     {
-      key: "res-fleet", o: 2, cat: "vehicle-resellers", sub: "dealership", item: "Mixed Fleet",
+      key: "res-fleet", o: 2, cat: "vehicles", sub: "cars", where: ["Kicukiro", "Gikondo"],
       txn: "sale", price: 9_000_000, qty: 5, months: 12, status: "active",
       title: "Mixed car fleet (5 units)", area: "Gikondo",
     },
     {
-      key: "mir-dining", o: 0, cat: "made-in-rwanda", sub: "crafts", item: "Furniture",
+      key: "mir-dining", o: 0, cat: "made-in-rwanda", sub: "furniture", where: ["Nyarugenge", "Muhima"],
+      attributes: { certifiedMadeInRwanda: "Yes" },
       txn: "sale", price: 1_200_000, qty: 1, months: 1, status: "active",
       title: "Handcrafted dining set", area: "Nyabugogo",
+    },
+    // One listing in each category the 2026-12 forms added.
+    {
+      key: "elec-laptop", o: 2, cat: "electronics", sub: "laptops-tablets", where: ["Gasabo", "Remera"],
+      txn: "sale", price: 950_000, qty: 1, months: 1, status: "active",
+      title: "Dell XPS 13 laptop, refurbished", area: "Remera, Gasabo",
+      attributes: { brand: "Dell", model: "XPS 13", condition: "Refurbished", warranty: "Yes", specs: "16GB RAM, 512GB SSD, 13.4 inch" },
+    },
+    {
+      key: "fash-dress", o: 1, cat: "fashion-beauty", sub: "womens-fashion", where: ["Nyarugenge", "Nyamirambo"],
+      txn: "sale", price: 85_000, qty: 3, months: 2, status: "active",
+      title: "Kitenge evening dresses, made to measure", area: "Nyamirambo, Nyarugenge",
+      attributes: { size: "M", gender: "Female", condition: "New" },
+    },
+    {
+      key: "job-dev", o: 0, cat: "jobs", sub: "full-time", where: ["Gasabo", "Kacyiru"],
+      txn: "sale", price: 1_200_000, qty: 2, months: 1, status: "active",
+      title: "Full-stack developer (React / Node.js)", area: "Kacyiru, Gasabo",
+      attributes: { industry: ["Information Technology"], workMode: "Hybrid", experienceLevel: "Mid", educationLevel: "Bachelor", skills: "React, Node.js, MongoDB", applicationDeadline: "2027-01-31" },
+    },
+    {
+      key: "svc-cleaning", o: 2, cat: "services", sub: "cleaning-waste", where: ["Kicukiro", "Kicukiro"],
+      txn: "sale", price: 150_000, qty: 1, months: 3, status: "active",
+      title: "Office deep cleaning, weekly or monthly", area: "Kicukiro",
+      attributes: { serviceMode: "On-site", experienceLevel: "Senior", skills: "Deep cleaning, carpets, windows" },
     },
   ];
 
@@ -206,7 +237,7 @@ async function main() {
     if (!cat) throw new Error(`Unknown category slug in demo defs: ${d.cat}`);
     const sub = subBySlug[subKey(d.cat, d.sub)];
     if (!sub) throw new Error(`Unknown subcategory ${d.cat}/${d.sub} — re-run "npm run seed"`);
-    if (!sub.itemTypes.includes(d.item)) {
+    if (d.item && sub.itemTypes.length && !sub.itemTypes.includes(d.item)) {
       throw new Error(`Item type "${d.item}" is not valid for ${d.cat}/${d.sub}`);
     }
 
@@ -214,13 +245,14 @@ async function main() {
     const months = d.months || 1;
     let listingFee = null;
     if (decision.model === "B") {
+      const tier = pickFeeTier(d.cat, { transactionType: d.txn, quantity: d.qty });
       const f = computeListingFee({
-        baseMonthlyFee: cat.listingFeeMonthly,
+        baseMonthlyFee: tier?.monthly ?? cat.listingFeeMonthly,
         months,
         vatRate: settings.vatRate,
         durationDiscounts: settings.durationDiscounts,
       });
-      listingFee = { total: f.total, vatPortion: f.vatPortion, discountRate: f.discountRate, months };
+      listingFee = { total: f.total, vatPortion: f.vatPortion, discountRate: f.discountRate, months, baseMonthlyFee: f.baseMonthlyFee, tierLabel: tier?.label };
     }
 
     const isDraft = d.status === "draft";
@@ -238,6 +270,9 @@ async function main() {
       price: d.price,
       location: {
         country: "Rwanda",
+        province: "City of Kigali",
+        district: d.where[0],
+        sector: d.where[1],
         area: d.area,
         upi: `1/0${i}/0${i}/0${i}/${1000 + i}`,
         street: `KK ${i + 1} Ave`,

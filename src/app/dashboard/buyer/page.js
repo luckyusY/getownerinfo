@@ -1,6 +1,8 @@
 import Link from "next/link";
 import { connectDB } from "@/lib/db";
 import TokenUnlock from "@/models/TokenUnlock";
+import TokenPack from "@/models/TokenPack";
+import { PACK_OPTIONS, TOKEN_GROUPS } from "@/data/tokenPacks";
 import Listing from "@/models/Listing";
 import Favorite from "@/models/Favorite";
 import SeekerRequest from "@/models/SeekerRequest";
@@ -17,7 +19,7 @@ import { FileText, Search, Target } from "lucide-react";
 export default async function BuyerDashboard() {
   const session = guardRole(ROLES.BUYER);
   await connectDB();
-  const [user, unlocks, savedCount, requestCount] = await Promise.all([
+  const [user, unlocks, savedCount, requestCount, packs] = await Promise.all([
     User.findById(session.sub).lean(),
     TokenUnlock.find({ user: session.sub })
       .sort({ at: -1 })
@@ -25,7 +27,9 @@ export default async function BuyerDashboard() {
       .lean(),
     Favorite.countDocuments({ user: session.sub }),
     SeekerRequest.countDocuments({ seeker: session.sub }),
+    TokenPack.find({ user: session.sub }).sort({ expiresAt: -1 }).limit(20).lean(),
   ]);
+  const now = new Date();
 
   const spent = unlocks.reduce((s, u) => s + (u.amountPaid || 0), 0);
   const profileItems = [user?.name, user?.email, user?.phone].filter(Boolean).length;
@@ -80,10 +84,34 @@ export default async function BuyerDashboard() {
 
       <div className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <StatCard label="Unlocked contacts" value={unlocks.length} tone="brand" />
-        <StatCard label="Spent on token fees" value={formatRwf(spent)} />
+        <StatCard label="Spent on token packs" value={formatRwf(spent)} />
         <StatCard label="Saved listings" value={savedCount} hint="Shortlist serious options." />
         <StatCard label="Requests posted" value={requestCount} hint="Let owners come to you." />
       </div>
+
+      {packs.length > 0 && (
+        <div className="mt-8">
+          <SectionHeading title="Token packs" description="Each unlock uses one credit from the pack for that kind of listing." />
+          <ul className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {packs.map((p) => {
+              const live = p.expiresAt > now && p.used < p.credits;
+              return (
+                <li key={p._id.toString()} className="card !p-4">
+                  <p className="font-semibold text-ink">{TOKEN_GROUPS[p.group]?.label || p.group}</p>
+                  <p className="mt-1 text-sm text-ink-soft">{PACK_OPTIONS[p.pack]?.label || p.pack}</p>
+                  <p className={`mt-2 text-sm font-bold ${live ? "text-emerald-700" : "text-ink-faint"}`}>
+                    {live
+                      ? `${p.credits - p.used} of ${p.credits} unlocks left · until ${formatDate(p.expiresAt)}`
+                      : p.used >= p.credits
+                        ? "All unlocks used"
+                        : `Expired ${formatDate(p.expiresAt)} · ${p.credits - p.used} unused`}
+                  </p>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
 
       <div className="mt-8">
         <SectionHeading

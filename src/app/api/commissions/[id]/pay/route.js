@@ -15,11 +15,11 @@ export async function POST(_req, { params }) {
 
   await connectDB();
   const commission = await Commission.findById(params.id);
-  if (!commission) return fail("Commission not found", 404);
+  if (!commission) return fail("Marketing Fee not found", 404);
   if (commission.owner.toString() !== guard.session.sub && guard.session.role !== ROLES.ADMIN) {
     return fail("Forbidden", 403);
   }
-  if (commission.status === "paid") return fail("Commission already paid", 409);
+  if (commission.status === "paid") return fail("Marketing Fee already paid", 409);
 
   const init = await safeInitiate({
     amount: commission.total,

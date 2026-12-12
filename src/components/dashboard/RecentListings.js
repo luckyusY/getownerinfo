@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { ArrowRight, Bath, BedDouble, Camera, MapPin, Maximize2, Eye, Unlock } from "lucide-react";
+import { ArrowRight, Bath, BedDouble, Camera, MapPin, Maximize2, Eye, Tag, Unlock } from "lucide-react";
 import { formatRwf } from "@/lib/format";
 import { cardImage } from "@/lib/imageUrl";
 import FavoriteButton from "@/components/FavoriteButton";
@@ -28,9 +28,13 @@ const STATUS_LABEL = {
 function specsFor(listing) {
   const a = listing.attributes || {};
   const specs = [];
-  if (a.bedrooms != null && a.bedrooms !== "") specs.push([BedDouble, `${a.bedrooms} Beds`]);
+  if (a.bedrooms != null && a.bedrooms !== "") specs.push([BedDouble, a.bedrooms === "Studio" ? "Studio" : `${a.bedrooms} Beds`]);
   if (a.bathrooms != null && a.bathrooms !== "") specs.push([Bath, `${a.bathrooms} Baths`]);
   if (a.sizeSqm != null && a.sizeSqm !== "") specs.push([Maximize2, `${a.sizeSqm} m²`]);
+  // Goods, jobs and services: the first few facts their form collects.
+  for (const key of ["brand", "condition", "size", "workMode", "serviceMode", "experienceLevel", "operationalStatus"]) {
+    if (a[key]) specs.push([Tag, String(a[key])]);
+  }
   if (!specs.length && listing.itemType) specs.push([Camera, listing.itemType]);
   return specs.slice(0, 3);
 }

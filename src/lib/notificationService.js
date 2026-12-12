@@ -126,8 +126,8 @@ export const EVENTS = {
     group: PREF_GROUPS.PAYMENTS,
     critical: true,
     build: ({ listing, commission }) => ({
-      title: "Commission invoice raised",
-      body: `A commission of ${money(commission.total)} is due on “${listing.title}” by ${new Date(commission.dueDate).toLocaleDateString()}.`,
+      title: "Marketing Fee invoice raised",
+      body: `A marketing fee of ${money(commission.total)} is due on “${listing.title}” by ${new Date(commission.dueDate).toLocaleDateString()}.`,
       link: "/dashboard/invoices",
     }),
   },
@@ -135,8 +135,8 @@ export const EVENTS = {
     group: PREF_GROUPS.PAYMENTS,
     critical: true,
     build: ({ listing, commission }) => ({
-      title: "Commission overdue",
-      body: `The commission of ${money(commission.total)} on “${listing?.title || "a listing"}” is past its due date and a penalty has been applied.`,
+      title: "Marketing Fee overdue",
+      body: `The marketing fee of ${money(commission.total)} on “${listing?.title || "a listing"}” is past its due date and a penalty has been applied.`,
       link: "/dashboard/invoices",
     }),
   },

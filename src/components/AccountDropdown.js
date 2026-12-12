@@ -6,19 +6,17 @@ import { usePathname, useRouter } from "next/navigation";
 import {
   ChevronDown,
   CircleUser,
-  Heart,
   LayoutDashboard,
-  ListChecks,
   LogIn,
   LogOut,
   MessageCircle,
-  MessagesSquare,
   PlusCircle,
   ShieldCheck,
   UserPlus,
 } from "lucide-react";
 import { useToast } from "@/components/ui/Toast";
 import StartSellingButton from "@/components/StartSellingButton";
+import { dashboardNavGroups } from "@/lib/dashboardNav";
 
 // Shown under the name in the header, so the signed-in role is obvious.
 const ROLE_LABELS = {
@@ -27,21 +25,6 @@ const ROLE_LABELS = {
   owner: "Owner",
   agent: "Agent",
   buyer: "Buyer / Tenant",
-};
-
-const SELLER_LINKS = [
-  { href: "/dashboard/owner", icon: ListChecks, label: "My listings" },
-  { href: "/dashboard/owner/messages", icon: MessagesSquare, label: "Messages" },
-  { href: "/dashboard/owner/listings/new", icon: PlusCircle, label: "New listing" },
-];
-
-const ROLE_LINKS = {
-  buyer: [{ href: "/dashboard/buyer", icon: Heart, label: "Saved listings" }],
-  owner: SELLER_LINKS,
-  // Agents share the seller workspace.
-  agent: SELLER_LINKS,
-  platform_listing_manager: [],
-  admin: [],
 };
 
 export default function AccountDropdown({ session, dashboardPath = "/dashboard" }) {
@@ -151,16 +134,25 @@ export default function AccountDropdown({ session, dashboardPath = "/dashboard" 
                 </div>
               </div>
             </div>
-            <MenuLink href={dashboardPath} icon={LayoutDashboard} label="Dashboard" />
+            {/* Same places as the dashboard menu on a phone, for this role. */}
+            <div className="max-h-[min(60vh,28rem)] overflow-y-auto overscroll-contain">
+              <MenuLink href={dashboardPath} icon={LayoutDashboard} label="My Dashboard" />
+              {dashboardNavGroups(session.role).map((group) => (
+                <div key={group.title} className="border-t border-line py-1">
+                  <p className="px-4 pb-1 pt-2 text-[11px] font-black uppercase tracking-wide text-ink-faint">{group.title}</p>
+                  {group.items
+                    .filter((item) => !item.sub)
+                    .map((item) => (
+                      <MenuLink key={`${group.title}-${item.href}-${item.label}`} href={item.href} icon={item.icon} label={item.label} compact />
+                    ))}
+                </div>
+              ))}
+            </div>
             {session.role === "buyer" && (
               <StartSellingButton className="flex w-full items-center gap-3 px-4 py-3 text-left text-sm font-bold text-ink transition hover:bg-brand-50 focus:bg-brand-50 focus:outline-none">
                 Start selling
               </StartSellingButton>
             )}
-            {(ROLE_LINKS[session.role] || []).map((item) => (
-              <MenuLink key={item.href} href={item.href} icon={item.icon} label={item.label} />
-            ))}
-            {session.role === "owner" && <MenuLink href="/listings" icon={Heart} label="Browse as buyer" />}
             <MenuLink href="/contact" icon={MessageCircle} label="Support" />
             <button
               type="button"
@@ -190,12 +182,12 @@ export default function AccountDropdown({ session, dashboardPath = "/dashboard" 
   );
 }
 
-function MenuLink({ href, icon: Icon, label }) {
+function MenuLink({ href, icon: Icon, label, compact = false }) {
   return (
     <Link
       role="menuitem"
       href={href}
-      className="flex items-center gap-3 px-4 py-3 text-sm font-bold transition hover:bg-brand-50 focus:bg-brand-50 focus:outline-none"
+      className={`flex items-center gap-3 px-4 text-sm font-bold transition hover:bg-brand-50 focus:bg-brand-50 focus:outline-none ${compact ? "min-h-10 py-2" : "py-3"}`}
     >
       <Icon className="h-4 w-4 text-brand" />
       {label}

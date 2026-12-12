@@ -1,6 +1,10 @@
-// Seed catalog: categories with their Model A/B eligibility rules and default
-// fees. Fee amounts (Rwf, VAT-inclusive) are PLACEHOLDERS until the official
-// pricing attachment (Part 2 / Part 12) is provided — all are admin-editable.
+// Seed catalog: categories with their Model A/B eligibility rules.
+//
+// Subcategories, posting-fee tiers and commission rates come from the
+// GETOWNERINFO listing forms (src/data/listingForms.js). What stays here is
+// what the forms leave open: the price a listing must reach to qualify for the
+// exclusive Model A, and the buyer token fees. Both are admin-tunable in the
+// database and are only written when a category is first created.
 //
 // modelRule fields:
 //   allowsModelA       - can this category ever be Model A (exclusive)?
@@ -8,134 +12,57 @@
 //   maxUnitsForModelA  - quantity above this forces Model B (multi-unit rule)
 //   thresholds         - min price (Rwf) per transaction type to qualify for Model A
 
-export const CATEGORIES = [
-  {
-    slug: "real-estate",
-    name: "Real Estate",
-    transactionTypes: ["rent", "sale"],
+import { FORM_ORDER, LISTING_FORMS, feeTiersFor } from "./listingForms.js";
+
+// Bump whenever CATEGORIES changes shape or content: a deployed app re-syncs
+// its catalog the first time it sees a new version (src/lib/catalogSync.js).
+export const CATALOG_VERSION = "2026-12-12-pricing-filters";
+
+const THRESHOLDS = {
+  "real-estate": { rentMonthly: 1_500_000, sale: 50_000_000 },
+  vehicles: { sale: 10_000_000 },
+  "home-office-furniture": { sale: 3_000_000 },
+  "made-in-rwanda": { sale: 3_000_000 },
+  "home-appliances": { sale: 3_000_000 },
+  "business-industry": { sale: 3_000_000 },
+};
+
+const TOKEN_FEES = {
+  "real-estate": { buyer: 10_000, tenant: 5_000, client: 5_000 },
+  vehicles: { buyer: 8_000, tenant: 8_000, client: 8_000 },
+  "business-industry": { buyer: 8_000, tenant: 8_000, client: 8_000 },
+};
+const DEFAULT_TOKEN_FEE = { buyer: 5_000, tenant: 5_000, client: 5_000 };
+
+export const CATEGORIES = FORM_ORDER.map((slug) => {
+  const form = LISTING_FORMS[slug];
+  const allowsModelA = form.models.includes("A");
+  const firstTier = feeTiersFor(slug, form.transactionTypes[0])[0];
+  return {
+    slug,
+    name: form.name,
+    transactionTypes: form.transactionTypes,
     modelRule: {
-      allowsModelA: true,
-      forcedModel: null,
-      maxUnitsForModelA: 1,
-      thresholds: { rentMonthly: 1_500_000, sale: 50_000_000 },
+      allowsModelA,
+      forcedModel: allowsModelA ? null : "B",
+      maxUnitsForModelA: allowsModelA ? 1 : 0,
+      thresholds: THRESHOLDS[slug] || {},
     },
-    listingFeeMonthly: 20_000,
-    tokenFee: { buyer: 10_000, tenant: 5_000, client: 5_000 },
-    commissionPercent: 0.05,
-    subcategories: [
-      { slug: "residential", name: "Residential", itemTypes: ["Apartment", "House", "Studio", "Villa"] },
-      { slug: "commercial", name: "Commercial", itemTypes: ["Office", "Shop", "Warehouse"] },
-      { slug: "land", name: "Land & Plots", itemTypes: ["Residential Plot", "Commercial Plot", "Farmland"] },
-    ],
-  },
-  {
-    slug: "vehicles",
-    name: "Vehicles for Sale",
-    transactionTypes: ["sale"],
-    modelRule: {
-      allowsModelA: true,
-      forcedModel: null,
-      maxUnitsForModelA: 1,
-      thresholds: { sale: 10_000_000 },
-    },
-    listingFeeMonthly: 15_000,
-    tokenFee: { buyer: 8_000, tenant: 8_000, client: 8_000 },
-    commissionPercent: 0.03,
-    subcategories: [
-      { slug: "cars", name: "Cars", itemTypes: ["Sedan", "SUV", "Pickup", "Hatchback"] },
-      { slug: "motorcycles", name: "Motorcycles", itemTypes: ["Motorbike", "Scooter"] },
-      { slug: "heavy", name: "Trucks & Buses", itemTypes: ["Truck", "Bus", "Trailer"] },
-    ],
-  },
-  {
-    slug: "vehicle-resellers",
-    name: "Vehicle Resellers",
-    transactionTypes: ["sale"],
-    modelRule: {
-      allowsModelA: false,
-      forcedModel: "B", // resellers / multi-unit are always pay-to-list
-      maxUnitsForModelA: 0,
-      thresholds: {},
-    },
-    listingFeeMonthly: 25_000,
-    tokenFee: { buyer: 8_000, tenant: 8_000, client: 8_000 },
-    commissionPercent: 0,
-    subcategories: [
-      { slug: "dealership", name: "Dealership Stock", itemTypes: ["Car Lot", "Mixed Fleet"] },
-    ],
-  },
-  {
-    slug: "home-office-furniture",
-    name: "Home & Office Furniture",
-    transactionTypes: ["sale"],
-    modelRule: {
-      allowsModelA: true,
-      forcedModel: null,
-      maxUnitsForModelA: 1,
-      thresholds: { sale: 3_000_000 },
-    },
-    listingFeeMonthly: 10_000,
-    tokenFee: { buyer: 5_000, tenant: 5_000, client: 5_000 },
-    commissionPercent: 0.05,
-    subcategories: [
-      { slug: "home-furniture", name: "Home Furniture", itemTypes: ["Sofa Set", "Bedroom Set", "Dining Set"] },
-      { slug: "office-furniture", name: "Office Furniture", itemTypes: ["Desk", "Conference Table", "Workstation"] },
-    ],
-  },
-  {
-    slug: "made-in-rwanda",
-    name: "Made in Rwanda",
-    transactionTypes: ["sale"],
-    modelRule: {
-      allowsModelA: true,
-      forcedModel: null,
-      maxUnitsForModelA: 1,
-      thresholds: { sale: 3_000_000 },
-    },
-    listingFeeMonthly: 10_000,
-    tokenFee: { buyer: 5_000, tenant: 5_000, client: 5_000 },
-    commissionPercent: 0.05,
-    subcategories: [
-      { slug: "crafts", name: "Crafts & Decor", itemTypes: ["Furniture", "Decor", "Textiles"] },
-    ],
-  },
-  {
-    slug: "home-appliances",
-    name: "Home Appliances",
-    transactionTypes: ["sale"],
-    modelRule: {
-      allowsModelA: true,
-      forcedModel: null,
-      maxUnitsForModelA: 1,
-      thresholds: { sale: 3_000_000 },
-    },
-    listingFeeMonthly: 10_000,
-    tokenFee: { buyer: 5_000, tenant: 5_000, client: 5_000 },
-    commissionPercent: 0.05,
-    subcategories: [
-      { slug: "kitchen", name: "Kitchen", itemTypes: ["Fridge", "Cooker", "Dishwasher"] },
-      { slug: "electronics", name: "Electronics", itemTypes: ["TV", "Sound System", "Air Conditioner"] },
-    ],
-  },
-  {
-    slug: "business-industry",
-    name: "Business & Industry",
-    transactionTypes: ["sale"],
-    modelRule: {
-      allowsModelA: true,
-      forcedModel: null,
-      maxUnitsForModelA: 1,
-      thresholds: { sale: 3_000_000 },
-    },
-    listingFeeMonthly: 15_000,
-    tokenFee: { buyer: 8_000, tenant: 8_000, client: 8_000 },
-    commissionPercent: 0.05,
-    subcategories: [
-      { slug: "machinery", name: "Machinery & Equipment", itemTypes: ["Generator", "Industrial Machine", "Tools"] },
-      { slug: "business-sale", name: "Business for Sale", itemTypes: ["Running Business", "Franchise"] },
-    ],
-  },
-];
+    // Lowest monthly posting fee, kept for anything that still shows one figure.
+    listingFeeMonthly: firstTier?.monthly ?? 0,
+    tokenFee: TOKEN_FEES[slug] || DEFAULT_TOKEN_FEE,
+    commissionPercent: form.commission?.sale ?? 0,
+    subcategories: form.subcategories.map((s) => ({
+      slug: s.slug,
+      name: s.name,
+      // "Other" subcategories take the owner's own description instead.
+      itemTypes: [],
+      custom: Boolean(s.custom),
+      // Empty = offered for every transaction type of the category.
+      transactionTypes: s.transactionTypes || [],
+    })),
+  };
+});
 
 // Global platform defaults — singleton document.
 export const DEFAULT_SETTINGS = {

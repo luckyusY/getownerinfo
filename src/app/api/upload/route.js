@@ -8,11 +8,17 @@ const MAX_BYTES = 10 * 1024 * 1024; // 10MB
 const IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp"];
 // Ownership proof is frequently a scanned PDF.
 const PROOF_TYPES = [...IMAGE_TYPES, "application/pdf"];
+// Public listing attachments: manuals, floor plans, job postings, certificates.
+const DOCUMENT_TYPES = {
+  "application/pdf": "pdf",
+  "application/msword": "doc",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
+};
 
 const schema = z.object({
   // data URI (e.g. "data:image/jpeg;base64,....")
   file: z.string().startsWith("data:"),
-  kind: z.enum(["image", "proof", "identity", "selfie"]).default("image"),
+  kind: z.enum(["image", "document", "proof", "identity", "selfie"]).default("image"),
 });
 
 /** Pull the MIME type and decoded byte length out of a base64 data URI. */
@@ -55,7 +61,15 @@ export async function POST(req) {
   if (!info) return fail("File must be a base64 data URI", 422);
   const isPrivate = ["proof", "identity", "selfie"].includes(parsed.data.kind);
   // A selfie is always a photograph — a PDF would defeat the whole point.
-  const allowed = parsed.data.kind === "selfie" ? IMAGE_TYPES : isPrivate ? PROOF_TYPES : IMAGE_TYPES;
+  const isDocument = parsed.data.kind === "document";
+  const allowed =
+    parsed.data.kind === "selfie"
+      ? IMAGE_TYPES
+      : isPrivate
+        ? PROOF_TYPES
+        : isDocument
+          ? [...IMAGE_TYPES, ...Object.keys(DOCUMENT_TYPES)]
+          : IMAGE_TYPES;
   if (!allowed.includes(info.mime)) {
     return fail(`Unsupported file type "${info.mime}". Allowed: ${allowed.join(", ")}`, 415);
   }
@@ -73,12 +87,25 @@ export async function POST(req) {
         ? "getownerinfo/identity"
         : parsed.data.kind === "selfie"
           ? "getownerinfo/selfie"
-          : "getownerinfo/listings";
+          : isDocument
+            ? "getownerinfo/listing-documents"
+            : "getownerinfo/listings";
+
+  // Documents go up as "raw" files: delivered as-is, and not subject to the
+  // image pipeline's block on serving PDFs. A raw file keeps no extension of
+  // its own, so it is given one, or it downloads as an unnamed blob.
+  const rawExt = isDocument ? DOCUMENT_TYPES[info.mime] : null;
 
   try {
     const res = await uploadToCloudinary(parsed.data.file, {
       folder,
       type: isPrivate ? "authenticated" : "upload",
+      ...(rawExt
+        ? {
+            resourceType: "raw",
+            publicId: `doc-${Date.now()}-${Math.random().toString(36).slice(2, 10)}.${rawExt}`,
+          }
+        : {}),
     });
     return ok({
       // For private assets the raw URL is useless without a signature; the

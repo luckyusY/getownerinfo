@@ -21,7 +21,7 @@ const GROUPS = [
     key: "payments",
     icon: Banknote,
     label: "Payments and invoices",
-    hint: "Receipts, contact unlocks, commission invoices and penalties.",
+    hint: "Receipts, contact unlocks, marketing fee invoices and penalties.",
   },
   {
     key: "account",

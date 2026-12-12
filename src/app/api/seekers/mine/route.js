@@ -1,11 +1,11 @@
 import { connectDB } from "@/lib/db";
 import SeekerRequest from "@/models/SeekerRequest";
 import { ok, requireAuth } from "@/lib/api";
-import { ROLES } from "@/lib/constants";
+import { ROLES, SELLER_ROLES } from "@/lib/constants";
 
 // GET /api/seekers/mine — the current buyer's own seeker requests (with contact).
 export async function GET() {
-  const guard = await requireAuth([ROLES.BUYER, ROLES.ADMIN]);
+  const guard = await requireAuth([ROLES.BUYER, ...SELLER_ROLES, ROLES.ADMIN]);
   if (guard.error) return guard.error;
 
   await connectDB();

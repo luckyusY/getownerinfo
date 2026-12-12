@@ -24,3 +24,18 @@ export const RWANDA_LOCATIONS = [
   "Musanze",
   "Kinigi",
 ];
+
+// "Famous Place in Kigali": the list from the getownerinfo locations
+// document, by district. Owners can still type a place that is not listed.
+export const KIGALI_FAMOUS_PLACES = {
+  Gasabo: [
+    "Batsinda", "Bumbogo", "Gacuriro", "Gisozi", "Gisimenti", "Jali", "Kacyiru", "Kagugu", "Karuruma", "Kigarama",
+    "Kibagabaga", "Kimihurura", "Kimironko", "Kinyinya", "Masoro / Free Zone", "Ndera", "Nyarutarama", "Remera",
+    "Rugando", "Rusororo",
+  ],
+  Kicukiro: [
+    "Gahanga", "Gatenga", "Gikondo", "Kabeza", "Kagarama", "Kanombe", "Kicukiro Center", "Kubaka", "Masaka", "Niboye",
+    "Nyanza", "Rebero", "Sonatube", "St Joseph",
+  ],
+  Nyarugenge: ["Biryogo", "Gitega", "Kimisagara", "Kiyovu", "Muhima", "Nyabugogo", "Nyakabanda", "Nyamirambo", "Norvege"],
+};

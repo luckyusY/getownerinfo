@@ -34,7 +34,7 @@ const JOURNEYS = [
 const SAFETY = [
   { icon: Fingerprint, title: "Identity verification", body: "Owners can submit ID and ownership proof. Those who pass carry a verified badge on their listings." },
   { icon: Lock, title: "Privacy protected", body: "Contact and exact location stay hidden until a buyer pays the token fee." },
-  { icon: ScrollText, title: "Immutable access logs", body: "Every unlock is recorded permanently and used to enforce fair commissions." },
+  { icon: ScrollText, title: "Immutable access logs", body: "Every unlock is recorded permanently and used to enforce fair marketing fees." },
   { icon: FileCheck2, title: "Watermarked contacts", body: "Revealed details are stamped with the viewer's identity to deter sharing." },
 ];
 

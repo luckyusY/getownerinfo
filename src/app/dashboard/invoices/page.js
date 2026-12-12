@@ -20,12 +20,12 @@ export default async function InvoicesPage() {
   return (
     <div id="commissions">
       <PageHeader eyebrow="Payments"
-        title="Invoices & commissions"
-        subtitle="Model A commissions on closed deals, and any penalties applied to this account."
+        title="Invoices & marketing fees"
+        subtitle="Model A marketing fees on closed deals, and any penalties applied to this account."
       />
 
       <div className="mt-6 grid gap-4 sm:grid-cols-3">
-        <StatCard label="Commission due" value={formatRwf(commissionDue)} tone={commissionDue ? "danger" : "default"} />
+        <StatCard label="Marketing Fee due" value={formatRwf(commissionDue)} tone={commissionDue ? "danger" : "default"} />
         <StatCard label="Penalties outstanding" value={formatRwf(penaltyBalance)} tone={penaltyBalance ? "danger" : "default"} />
         <StatCard label="Total outstanding" value={formatRwf(outstanding)} tone={outstanding ? "danger" : "brand"} />
       </div>

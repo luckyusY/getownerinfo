@@ -3,7 +3,7 @@ import { LogIn, Plus, Search, Store } from "lucide-react";
 import SiteHeader from "@/components/SiteHeader";
 import SiteFooter from "@/components/SiteFooter";
 import { getSession } from "@/lib/auth";
-import { ROLES } from "@/lib/constants";
+import { ROLES, SELLER_ROLES } from "@/lib/constants";
 import SeekerRequestForm from "./SeekerRequestForm";
 
 export const dynamic = "force-dynamic";
@@ -11,7 +11,7 @@ export const dynamic = "force-dynamic";
 // `POST /api/seekers` accepts these two and nobody else. Checking it here, on
 // the way in, is the difference between finding out now and finding out after
 // filling in seven fields and a budget.
-const MAY_POST = [ROLES.BUYER, ROLES.ADMIN];
+const MAY_POST = [ROLES.BUYER, ...SELLER_ROLES, ROLES.ADMIN];
 
 /**
  * The form is interactive, so it lives in a client child. This page stays a

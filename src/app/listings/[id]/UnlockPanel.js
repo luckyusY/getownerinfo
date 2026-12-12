@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { CheckCircle2, ExternalLink, LockKeyhole } from "lucide-react";
 import { useToast } from "@/components/ui/Toast";
+import { CONTACT_FIELD_LABELS } from "@/data/listingForms";
 
 function money(n) {
   return n == null ? "-" : new Intl.NumberFormat("en-RW").format(n) + " Rwf";
@@ -19,15 +20,22 @@ function RevealedContact({ revealed, unlockId }) {
         <CheckCircle2 className="h-3.5 w-3.5" /> Access unlocked
       </div>
       <dl className="space-y-1 text-sm">
-        {c.ownerName && <Field k="Owner" v={`${c.ownerName} - ${c.ownerPhone || ""}`} />}
-        {c.keysManagerName && <Field k="Keys manager" v={`${c.keysManagerName} - ${c.keysManagerPhone || ""}`} />}
-        {c.thirdPartyContact && <Field k="Caretaker" v={c.thirdPartyContact} />}
-        {(loc.upi || loc.street) && (
+        {REVEAL_ORDER.filter((key) => c[key]).map((key) => (
+          <Field key={key} k={CONTACT_FIELD_LABELS[key] || key} v={c[key]} link={key === "applicationLink" || key === "portfolioLinks"} />
+        ))}
+        {revealed.representative && (
+          <Field
+            k={`Representative (${revealed.representative.role})`}
+            v={[revealed.representative.name, revealed.representative.phone, revealed.representative.email].filter(Boolean).join(" · ")}
+          />
+        )}
+        {(loc.upi || loc.street || loc.houseNumber) && (
           <Field
             k="Exact location"
             v={[loc.street, loc.houseNumber && `No. ${loc.houseNumber}`, loc.upi && `UPI ${loc.upi}`].filter(Boolean).join(", ")}
           />
         )}
+        {loc.mapsLink && <Field k="Map / location" v={loc.mapsLink} link />}
         {loc.mapsPin?.lat && <Field k="Map pin" v={`${loc.mapsPin.lat}, ${loc.mapsPin.lng}`} />}
       </dl>
 
@@ -50,28 +58,35 @@ function RevealedContact({ revealed, unlockId }) {
   );
 }
 
-function Field({ k, v }) {
+// Owner first, then the other people to call, then the free-text extras.
+const REVEAL_ORDER = [
+  "ownerName", "ownerPhone", "ownerEmail", "whatsapp", "ownerPhone2", "companyName", "tin", "managerName",
+  "keysManagerName", "keysManagerPhone", "keysManagerEmail",
+  "thirdPartyName", "thirdPartyPhone", "thirdPartyEmail", "thirdPartyContact",
+  "applicationMethod", "applicationLink", "recruiterIntro", "portfolioLinks", "portfolioDescription",
+];
+
+function Field({ k, v, link }) {
+  const href = link && /^https?:\/\//i.test(String(v).trim()) ? String(v).trim() : null;
   return (
     <div className="flex justify-between gap-3 border-b border-emerald-200/70 py-1.5 last:border-0">
-      <dt className="text-emerald-700">{k}</dt>
-      <dd className="text-right font-semibold text-emerald-950">{v}</dd>
+      <dt className="shrink-0 text-emerald-700">{k}</dt>
+      <dd className="min-w-0 break-words text-right font-semibold text-emerald-950">
+        {href ? <a href={href} target="_blank" rel="noopener noreferrer nofollow" className="underline">{v}</a> : v}
+      </dd>
     </div>
   );
 }
 
-const TIERS = [
-  { value: "buyer", label: "Buyer" },
-  { value: "tenant", label: "Tenant" },
-  { value: "client", label: "Client" },
-];
-
-export default function UnlockPanel({ listingId, loggedIn, area, initialRevealed, initialUnlockId, tokenFees }) {
+export default function UnlockPanel({ listingId, loggedIn, area, initialRevealed, initialUnlockId, offers = [], activePack = null }) {
   const { toast } = useToast();
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const [revealed, setRevealed] = useState(initialRevealed || null);
   const [unlockId, setUnlockId] = useState(initialUnlockId || null);
-  const [tier, setTier] = useState("buyer");
+  // The pack to buy (token fees are sold as packs of unlocks per kind of listing).
+  const [packKey, setPackKey] = useState(offers[0]?.key || "monthly");
+  const [credits, setCredits] = useState(activePack);
   const [stage, setStage] = useState("idle"); // idle | otp | pending
   const [paymentId, setPaymentId] = useState(null);
   const [redirectUrl, setRedirectUrl] = useState(null);
@@ -79,11 +94,11 @@ export default function UnlockPanel({ listingId, loggedIn, area, initialRevealed
   const [devOtp, setDevOtp] = useState(null);
   const [loading, setLoading] = useState(false);
 
-  const fee = tokenFees?.[tier];
-  // A missing category fee used to render "Pay - Rwf & unlock" on an enabled
-  // button, and the server then charged `?? 0`. Nobody should be asked to
-  // approve a price the page cannot state.
+  const offer = offers.find((o) => o.key === packKey);
+  const fee = offer?.amount;
+  // Nobody should be asked to approve a price the page cannot state.
   const priceKnown = Number.isFinite(fee);
+  const hasCredits = Boolean(credits && credits.remaining > 0);
 
   // Read through a ref so settling the payment does not re-create the poll and
   // restart its interval.
@@ -125,14 +140,19 @@ export default function UnlockPanel({ listingId, loggedIn, area, initialRevealed
       const res = await fetch(`/api/listings/${listingId}/unlock`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ tier }),
+        body: JSON.stringify(hasCredits ? {} : { pack: packKey }),
       });
       const j = await res.json();
       if (!j.success) throw new Error(j.error);
 
       if (j.data.alreadyUnlocked || j.data.unlocked) {
         accept(j.data);
-        toast("Contact unlocked", { type: "success" });
+        if (j.data.pack) setCredits((c) => ({ ...(c || {}), remaining: j.data.pack.remaining, expiresAt: j.data.pack.expiresAt }));
+        toast(j.data.pack ? `Contact unlocked · ${j.data.pack.remaining} unlock(s) left in your pack` : "Contact unlocked", { type: "success" });
+      } else if (j.data.needsPack) {
+        // The pack ran out (or expired) since the page loaded: offer one.
+        setCredits(null);
+        toast("Your pack has no unlocks left. Choose a new pack.", { type: "info" });
       } else if (j.data.needsOtp) {
         toast("Verification code sent to your email", { type: "info" });
         setPaymentId(j.data.paymentId);
@@ -327,7 +347,7 @@ export default function UnlockPanel({ listingId, loggedIn, area, initialRevealed
         <div className="mt-3 space-y-2">
           <p className="text-xs font-semibold leading-5 text-ink-soft">
             {redirectUrl
-              ? <>Step 2 of 2: pay {Number.isFinite(fee) ? money(fee) : "the token fee"} with AfriPay (mobile money or card). You come back here afterwards.</>
+              ? <>Step 2 of 2: pay {Number.isFinite(fee) ? money(fee) : "for your token pack"} with AfriPay (mobile money or card). You come back here afterwards.</>
               : "Waiting for your payment to be confirmed."}
           </p>
           {/* Same tab: AfriPay returns the buyer to this listing, where the
@@ -351,28 +371,43 @@ export default function UnlockPanel({ listingId, loggedIn, area, initialRevealed
         </div>
       ) : (
         <div className="mt-3 space-y-2">
-          <label className="block text-left">
-            <span className="mb-1 block text-[11px] font-bold uppercase tracking-wide text-ink-faint">
-              Unlocking as
-            </span>
-            <select className="input" value={tier} onChange={(e) => setTier(e.target.value)}>
-              {TIERS.map((t) => (
-                <option key={t.value} value={t.value}>
-                  {t.label}
-                  {Number.isFinite(tokenFees?.[t.value]) ? ` — ${money(tokenFees[t.value])}` : ""}
-                </option>
-              ))}
-            </select>
-          </label>
-          {/* The three tiers are priced differently and reveal exactly the same
-              fields (UNLOCKED_FIELDS is a constant), so the price belongs in
-              the options where it can be compared, not hidden in the button. */}
-          <p className="text-left text-[11px] text-ink-faint">
-            All three reveal the same details; pick the one that describes you.
-          </p>
-          <button className="btn-primary w-full" disabled={loading || !priceKnown} onClick={initiate}>
-            {loading ? "Processing..." : priceKnown ? `Pay ${money(fee)} & unlock` : "Price unavailable"}
-          </button>
+          {hasCredits ? (
+            <>
+              <p className="rounded-lg bg-emerald-50 px-3 py-2 text-left text-xs font-semibold text-emerald-800">
+                Your {credits.groupLabel || "token"} pack has <strong>{credits.remaining}</strong> unlock{credits.remaining === 1 ? "" : "s"} left
+                {credits.expiresAt ? `, until ${new Date(credits.expiresAt).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })}` : ""}.
+              </p>
+              <button className="btn-primary w-full" disabled={loading} onClick={initiate}>
+                {loading ? "Unlocking..." : "Unlock with 1 credit"}
+              </button>
+            </>
+          ) : (
+            <>
+              <p className="text-left text-[11px] font-bold uppercase tracking-wide text-ink-faint">
+                Token pack · {offers[0]?.groupLabel || "this listing"}
+              </p>
+              <div className="grid gap-2" role="radiogroup" aria-label="Token pack">
+                {offers.map((o) => (
+                  <label
+                    key={o.key}
+                    className={`flex cursor-pointer items-center justify-between gap-3 rounded-lg border px-3 py-2.5 text-left text-sm ${packKey === o.key ? "border-brand bg-brand-50" : "border-line bg-surface"}`}
+                  >
+                    <span className="flex items-center gap-2">
+                      <input type="radio" name="token-pack" className="accent-brand" checked={packKey === o.key} onChange={() => setPackKey(o.key)} />
+                      <span className="font-bold text-ink">{o.label}</span>
+                    </span>
+                    <span className="font-display font-bold text-ink">{money(o.amount)}</span>
+                  </label>
+                ))}
+              </div>
+              <p className="text-left text-[11px] text-ink-faint">
+                Unlocks this listing now. The rest stay in your pack for other {offers[0]?.groupLabel || "similar"} listings until it expires.
+              </p>
+              <button className="btn-primary w-full" disabled={loading || !priceKnown} onClick={initiate}>
+                {loading ? "Processing..." : priceKnown ? `Pay ${money(fee)} & unlock` : "Price unavailable"}
+              </button>
+            </>
+          )}
           {!priceKnown && (
             <p className="text-[11px] font-semibold text-red-700">
               We cannot show a price for this listing right now, so it cannot be unlocked.
@@ -382,7 +417,7 @@ export default function UnlockPanel({ listingId, loggedIn, area, initialRevealed
           {/* "Non-refundable" on its own reads as "no recourse". Say what
               actually happens, and that the purchase is kept. */}
           <p className="text-[11px] leading-5 text-ink-faint">
-            Non-refundable token fee, up to 20 unlocks a day. You keep a contact sheet for
+            Non-refundable token pack, up to 20 unlocks a day. You keep a contact sheet for
             every unlock — it stays in your dashboard even if the listing comes down. If the
             contact does not work, report it from that sheet: we check it ourselves, remove
             the listing if it is wrong, and tell you the outcome.

@@ -24,6 +24,11 @@ const ListingAgreementSchema = new Schema(
     // Model A commercials. Null for Model B.
     commissionPercent: { type: Number, default: null },
     exclusivityMonths: { type: Number, default: null },
+    // Since the 2026-12 forms, exclusivity is granted in days from a start date.
+    exclusivityDays: { type: Number, default: null },
+    exclusivityStart: { type: Date, default: null },
+    // Real-estate rentals: "one_time" | "ongoing".
+    commissionPlan: { type: String, default: null },
     // Model B commercials. Null for Model A.
     listingFeeTotal: { type: Number, default: null },
 

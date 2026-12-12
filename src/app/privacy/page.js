@@ -31,7 +31,7 @@ export default function PrivacyPage() {
             We use essential cookies for core functionality and optional analytics/preference cookies. You can manage these any time on the <a href="/cookies" className="font-semibold text-brand underline">cookie preferences</a> page.
           </Section>
           <Section title="Your rights">
-            You may request access to or deletion of your personal data, subject to records we must retain for dispute resolution, commission enforcement, and legal compliance.
+            You may request access to or deletion of your personal data, subject to records we must retain for dispute resolution, marketing fee enforcement, and legal compliance.
           </Section>
         </div>
       </main>

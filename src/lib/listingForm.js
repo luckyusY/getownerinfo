@@ -11,73 +11,165 @@ import Subcategory from "@/models/Subcategory";
 import User from "@/models/User";
 import { evaluateModel } from "./eligibility.js";
 import { computeListingFee } from "./pricing.js";
-import { optionalRwandaPhone } from "./phone.js";
 import { LISTING_MODELS } from "./constants.js";
 import { emailConfigured, smsConfigured } from "./notify.js";
-import administrativeUnits from "@/data/rwandaAdministrativeUnits.json";
+import {
+  DESCRIPTION_MAX_WORDS,
+  MAX_EXCLUSIVITY_DAYS,
+  RENT_COMMISSION_PLANS,
+  fieldVisible,
+  getListingForm,
+  isEmail,
+  isIntlPhone,
+  maxUnitsFor,
+  pickFeeTier,
+  wordCount,
+} from "@/data/listingForms";
+import { isValidRwandaLocation, missingFields, validExclusivityDays } from "./listingRules.js";
 
 const mediaSchema = z.object({ url: z.string().url(), publicId: z.string() });
+// Public attachments (manuals, job postings, certificates) keep their name and
+// type so the listing page can label the link.
+const documentSchema = z.object({
+  url: z.string().url(),
+  publicId: z.string(),
+  name: z.string().trim().max(160).optional().default(""),
+  resourceType: z.string().optional().default("raw"),
+});
 // Private assets (ownership proof) carry no usable URL — only an identifier.
 const privateMediaSchema = z.object({
   url: z.string().optional().default(""),
   publicId: z.string(),
   resourceType: z.string().optional().default("image"),
 });
+// Every phone is written with its country code, such as +250 788 000 000.
 const phoneField = z
   .string()
   .trim()
-  .max(20)
-  .refine(optionalRwandaPhone, "Enter a valid Rwanda phone number, such as +250 7XX XXX XXX")
+  .max(24)
+  .refine((v) => !v || isIntlPhone(v), "Enter the phone number with its country code, such as +250 788 000 000")
   .optional();
+const emailField = z
+  .string()
+  .trim()
+  .max(160)
+  .refine((v) => !v || isEmail(v), "Enter a valid email address")
+  .optional();
+// WhatsApp and second numbers may be foreign: the forms ask for any number
+// "with country code".
+const intlPhoneField = z
+  .string()
+  .trim()
+  .max(24)
+  .refine((v) => !v || /^\+?[0-9][0-9 ()-]{6,22}$/.test(v), "Enter the number with its country code, such as +250 788 000 000")
+  .optional();
+const shortText = z.string().trim().max(200).optional();
+const longText = z.string().trim().max(2000).optional();
 
 export const SUPPORTED_DURATIONS = [1, 2, 3, 6, 12];
 
-// Public, buyer-visible attributes we accept per category. Anything not listed
-// is dropped rather than stored, so a furniture listing can never carry
-// real-estate-only data such as UPI or bedroom counts.
-export const PUBLIC_ATTRIBUTE_KEYS = {
-  "real-estate": [
-    "bedrooms", "bathrooms", "toilets", "floor", "sizeSqm", "propertyUse",
-    "furnishing", "parking", "availability", "leaseTerm", "amenities", "specialFeatures",
-  ],
-};
-
-export function allowedAttributeKeys(categorySlug) {
-  return new Set(PUBLIC_ATTRIBUTE_KEYS[categorySlug] || []);
-}
-
-/** Keep only the attributes this category is allowed to publish. */
-export function sanitizeAttributes(categorySlug, attributes = {}) {
-  const allowed = allowedAttributeKeys(categorySlug);
-  if (!allowed.size) return {};
-  return Object.fromEntries(Object.entries(attributes).filter(([key]) => allowed.has(key)));
+/**
+ * Keep only the attributes this category's form defines, coerced to the
+ * field's type. Unknown keys, hidden fields and values outside a field's
+ * options are dropped rather than stored, so a furniture listing can never
+ * carry real-estate-only data.
+ */
+export function sanitizeAttributes(categorySlug, attributes = {}, { transactionType, subcategorySlug } = {}) {
+  const form = getListingForm(categorySlug);
+  const out = {};
+  for (const field of form.fields) {
+    if (!fieldVisible(field, { attributes, transactionType, subcategorySlug })) continue;
+    const raw = attributes[field.key];
+    if (raw == null || raw === "") continue;
+    switch (field.type) {
+      case "select":
+        if (field.options.includes(String(raw))) out[field.key] = String(raw);
+        break;
+      case "yesno":
+        if (raw === "Yes" || raw === "No") out[field.key] = raw;
+        break;
+      case "chips": {
+        const picked = (Array.isArray(raw) ? raw : []).map(String).filter((v) => field.options.includes(v));
+        if (picked.length) out[field.key] = [...new Set(picked)];
+        break;
+      }
+      case "number": {
+        const n = Number(raw);
+        if (Number.isFinite(n) && n >= 0) out[field.key] = n;
+        break;
+      }
+      case "date":
+        if (/^\d{4}-\d{2}-\d{2}$/.test(String(raw))) out[field.key] = String(raw);
+        break;
+      default:
+        out[field.key] = String(raw).trim().slice(0, field.type === "textarea" ? 2000 : 200);
+    }
+  }
+  return out;
 }
 
 /**
- * Real estate uses the dependent Rwanda location hierarchy; other categories
- * publish an approximate area only.
+ * Every form uses the Rwanda province → district → sector hierarchy plus a
+ * famous place. Exact-address fields are kept only where the form asks for
+ * them (UPI exists on real estate and appliances only).
  */
 export function sanitizeLocation(categorySlug, location = {}) {
-  if (categorySlug === "real-estate") return location;
-  return { area: location.area, country: "Rwanda" };
+  const fields = new Set(getListingForm(categorySlug).contact);
+  const area =
+    location.famousPlace?.trim() ||
+    (location.sector && location.district ? `${location.sector}, ${location.district}` : location.area);
+  return {
+    country: "Rwanda",
+    province: location.province,
+    district: location.district,
+    sector: location.sector,
+    famousPlace: location.famousPlace,
+    area,
+    ...(fields.has("upi") ? { upi: location.upi } : {}),
+    street: location.street,
+    houseNumber: location.houseNumber,
+    mapsLink: location.mapsLink,
+    ...(location.mapsPin ? { mapsPin: location.mapsPin } : {}),
+  };
+}
+
+/** Keep only the contact fields this category's form unlocks. */
+export function sanitizeContact(categorySlug, contact = {}) {
+  const fields = new Set(getListingForm(categorySlug).contact);
+  return Object.fromEntries(
+    Object.entries(contact).filter(([key, value]) => fields.has(key) && value != null && value !== "")
+  );
 }
 
 export const listingInputSchema = z.object({
   categorySlug: z.string(),
   subcategoryId: z.string().optional(),
-  itemType: z.string().optional(),
+  // For "Other" subcategories: the owner's own description of what it is.
+  itemType: z.string().trim().max(120).optional(),
   transactionType: z.enum(["rent", "sale"]).default("sale"),
   ownerType: z.enum(["owner", "manager", "third_party"]).default("owner"),
   representative: z
-    .object({ name: z.string().optional(), phone: phoneField, relationship: z.string().optional() })
+    .object({ name: z.string().trim().max(120).optional(), phone: phoneField, email: emailField, relationship: z.string().optional() })
     .optional(),
-  quantity: z.number().int().positive().default(1),
+  quantity: z.number().int().positive().max(1000).default(1),
   price: z.number().nonnegative(),
   durationMonths: z
     .number()
     .int()
     .refine((n) => SUPPORTED_DURATIONS.includes(n), "Choose a supported listing duration")
     .default(1),
+  // Model B: which posting-fee option the owner picked ("Others" only; every
+  // other form derives it from the quantity).
+  feeTierIndex: z.number().int().min(0).max(10).optional(),
+  // Model A: exclusivity period ("GetOwnerInfo rights") and its start date.
+  exclusivityDays: z.number().int().min(1).max(MAX_EXCLUSIVITY_DAYS).optional(),
+  exclusivityStart: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, "Choose a start date")
+    .optional()
+    .or(z.literal("").transform(() => undefined)),
+  // Model A real-estate rentals: one-time or ongoing commission.
+  commissionPlan: z.enum(Object.keys(RENT_COMMISSION_PLANS)).optional().or(z.literal("").transform(() => undefined)),
   modelChoice: z.enum(["A", "B"]).optional(),
   location: z
     .object({
@@ -86,10 +178,11 @@ export const listingInputSchema = z.object({
       district: z.string().optional(),
       sector: z.string().optional(),
       area: z.string().optional(),
-      famousPlace: z.string().optional(),
-      upi: z.string().optional(),
-      street: z.string().optional(),
-      houseNumber: z.string().optional(),
+      famousPlace: z.string().trim().max(120).optional(),
+      upi: shortText,
+      street: shortText,
+      houseNumber: shortText,
+      mapsLink: z.string().trim().max(500).optional(),
       // A map pin is optional metadata: drop an incomplete one rather than
       // failing an otherwise valid listing.
       mapsPin: z.preprocess(
@@ -103,18 +196,34 @@ export const listingInputSchema = z.object({
     .default({}),
   contact: z
     .object({
-      ownerName: z.string().optional(),
+      ownerName: shortText,
+      companyName: shortText,
+      tin: z.string().trim().max(30).optional(),
+      managerName: shortText,
+      whatsapp: intlPhoneField,
       ownerPhone: phoneField,
-      keysManagerName: z.string().optional(),
+      ownerEmail: emailField,
+      ownerPhone2: intlPhoneField,
+      keysManagerName: shortText,
       keysManagerPhone: phoneField,
-      thirdPartyContact: z.string().optional(),
+      keysManagerEmail: emailField,
+      thirdPartyContact: shortText,
+      thirdPartyName: shortText,
+      thirdPartyPhone: phoneField,
+      thirdPartyEmail: emailField,
+      applicationMethod: longText,
+      applicationLink: z.string().trim().max(500).optional(),
+      recruiterIntro: longText,
+      portfolioLinks: z.string().trim().max(1000).optional(),
+      portfolioDescription: longText,
     })
     .default({}),
-  title: z.string().min(3),
-  description: z.string().optional(),
+  title: z.string().trim().min(3).max(160),
+  description: z.string().max(8000).optional(),
   attributes: z.record(z.any()).default({}),
   features: z.array(z.string()).default([]),
-  images: z.array(mediaSchema).default([]),
+  images: z.array(mediaSchema).max(30).default([]),
+  documents: z.array(documentSchema).max(5).default([]),
   ownershipProof: z.array(privateMediaSchema).default([]),
   // The signed agreement, required whenever submit is true (spec Part 22).
   agreement: z
@@ -128,28 +237,46 @@ export const listingInputSchema = z.object({
   submit: z.boolean().default(false),
 });
 
-/** True when province/district/sector form a real combination. */
-export function isValidRwandaLocation({ province, district, sector }) {
-  const prov = administrativeUnits.provinces.find((item) => item.name === province);
-  const dist = prov?.districts.find((item) => item.name === district);
-  return Boolean(prov && dist && dist.sectors.includes(sector));
+export { isValidRwandaLocation, validExclusivityDays, missingFields };
+
+/**
+ * Submit-time checks. Drafts may be incomplete; a submission may not.
+ * @returns {string|null} the first problem, or null when ready to submit.
+ */
+export function submitBlocker(data, category, { subcategory, model } = {}) {
+  const form = getListingForm(category.slug);
+  if (!subcategory) return `Choose a ${(form.subcategoryLabel || "subcategory").toLowerCase()} before submitting`;
+  const missing = missingFields(data, category.slug, { subcategory, model });
+  if (missing.length) return `Complete these before submitting: ${missing.join(", ")}`;
+  if (data.images.length > form.media.maxImages) return `Upload at most ${form.media.maxImages} images`;
+  if (data.documents.length > form.media.maxDocuments) return `Upload at most ${form.media.maxDocuments} documents`;
+  if (wordCount(data.description) > DESCRIPTION_MAX_WORDS) {
+    return `Keep the description to ${DESCRIPTION_MAX_WORDS} words or fewer`;
+  }
+  return null;
+}
+
+/** Required-field completion as a percentage, for the admin drafts view. */
+export function completionPercent(listing, categorySlug, opts = {}) {
+  const form = getListingForm(categorySlug);
+  const total =
+    10 +
+    form.fields.filter((f) => f.required).length +
+    (form.media.imagesRequired ? 1 : 0) +
+    (form.media.documentsRequired ? 1 : 0);
+  const missing = missingFields(listing, categorySlug, opts).length;
+  return Math.max(0, Math.round(((total - missing) / total) * 100));
 }
 
 /**
- * Submit-time required fields. Drafts may be incomplete; a submission may not.
- * @returns {string|null} the first problem, or null when ready to submit.
+ * Quantity a posting fee can cover. Above the last tier there is no price on
+ * the form, so the listing cannot be priced automatically.
+ * @returns {string|null}
  */
-export function submitBlocker(data, category, { subcategory } = {}) {
-  if (!subcategory || !data.itemType) return "Choose a subcategory and item type before submitting";
-  if (data.price <= 0) return "Price must be greater than zero";
-  if (!data.contact.ownerName?.trim() || !data.contact.ownerPhone?.trim()) {
-    return "Owner name and phone are required";
-  }
-  if (!data.location.area?.trim()) return "Choose an approximate public area";
-  if (!data.images.length) return "Upload at least one listing image";
-  if (!data.ownershipProof.length) return "Upload at least one ownership or authorization document";
-  if (category.slug === "real-estate" && !isValidRwandaLocation(data.location)) {
-    return "Select a valid province/city, district, and sector combination";
+export function quantityBlocker(data, category) {
+  const max = maxUnitsFor(category.slug, data.transactionType);
+  if (data.quantity > max) {
+    return `One ${getListingForm(category.slug).name} posting covers at most ${max}. Split the listing, or contact getownerinfo for a larger package.`;
   }
   return null;
 }
@@ -183,25 +310,94 @@ export function resolveModel(data, category) {
   };
 }
 
-/** Model B listing-fee snapshot, or null for Model A. */
-export function listingFeeFor(decision, category, data, settings) {
-  if (decision.model !== LISTING_MODELS.B) return null;
+/**
+ * What a Model B posting would cost: the form's monthly tier for this
+ * quantity (or the owner's chosen tier), times the duration, less the
+ * duration discount. VAT-inclusive.
+ */
+export function feeQuote(category, data, settings) {
+  const tier = pickFeeTier(category.slug, {
+    transactionType: data.transactionType,
+    quantity: data.quantity,
+    tierIndex: data.feeTierIndex,
+  });
+  // Categories with no form tiers keep their stored flat monthly rate.
+  const monthly = tier?.monthly ?? category.listingFeeMonthly ?? 0;
   const fee = computeListingFee({
-    baseMonthlyFee: category.listingFeeMonthly,
+    baseMonthlyFee: monthly,
     months: data.durationMonths,
     vatRate: settings.vatRate,
     durationDiscounts: settings.durationDiscounts,
   });
+  return { ...fee, tierIndex: tier?.index ?? null, tierLabel: tier?.label ?? null };
+}
+
+/** Model B listing-fee snapshot, or null for Model A. */
+export function listingFeeFor(decision, category, data, settings) {
+  if (decision.model !== LISTING_MODELS.B) return null;
+  const fee = feeQuote(category, data, settings);
   return {
     total: fee.total,
     vatPortion: fee.vatPortion,
     discountRate: fee.discountRate,
     months: fee.months,
+    baseMonthlyFee: fee.baseMonthlyFee,
+    tierLabel: fee.tierLabel,
   };
 }
 
 export function expiryFor(durationMonths) {
   return new Date(Date.now() + durationMonths * 30 * 24 * 3600 * 1000);
+}
+
+/** When a listing stops being live: its paid duration, or its exclusivity period. */
+export function listingExpiry(decision, data) {
+  if (decision.model === LISTING_MODELS.A && validExclusivityDays(data.exclusivityDays)) {
+    const start = data.exclusivityStart ? new Date(`${data.exclusivityStart}T00:00:00Z`) : new Date();
+    const from = Number.isNaN(start.getTime()) || start < new Date() ? new Date() : start;
+    return new Date(from.getTime() + data.exclusivityDays * 24 * 3600 * 1000);
+  }
+  return expiryFor(data.durationMonths);
+}
+
+/**
+ * The stored fields of a listing built from validated input, shared by
+ * create (POST) and draft edit (PATCH) so both store exactly the same shape.
+ */
+export function listingFieldsFrom(data, { category, subcategory, decision, settings }) {
+  const isA = decision.model === LISTING_MODELS.A;
+  return {
+    category: category._id,
+    subcategory: data.subcategoryId || undefined,
+    itemType: data.itemType,
+    attributes: sanitizeAttributes(category.slug, data.attributes, {
+      transactionType: data.transactionType,
+      subcategorySlug: subcategory?.slug,
+    }),
+    transactionType: data.transactionType,
+    ownerType: data.ownerType,
+    representative: data.representative,
+    quantity: data.quantity,
+    price: data.price,
+    location: sanitizeLocation(category.slug, data.location),
+    contact: sanitizeContact(category.slug, data.contact),
+    model: decision.model,
+    eligibleForA: decision.eligibleForA,
+    modelReason: decision.reason,
+    durationMonths: data.durationMonths,
+    feeTierIndex: data.feeTierIndex,
+    exclusivityDays: isA ? data.exclusivityDays : undefined,
+    exclusivityStart: isA && data.exclusivityStart ? new Date(`${data.exclusivityStart}T00:00:00Z`) : undefined,
+    commissionPlan: isA && data.transactionType === "rent" ? data.commissionPlan : undefined,
+    expiresAt: listingExpiry(decision, data),
+    title: data.title,
+    description: data.description,
+    features: data.features,
+    images: data.images,
+    documents: data.documents,
+    ownershipProof: data.ownershipProof,
+    listingFee: listingFeeFor(decision, category, data, settings),
+  };
 }
 
 /**
@@ -211,6 +407,9 @@ export function expiryFor(durationMonths) {
 export async function resolveCatalogChain(data) {
   const category = await Category.findOne({ slug: data.categorySlug });
   if (!category) return { error: "Unknown category", status: 404 };
+  if (category.isActive === false) {
+    return { error: `${category.name} is no longer offered. Choose another category, such as Vehicles & Motors.`, status: 422 };
+  }
   if (!category.transactionTypes.includes(data.transactionType)) {
     return { error: `Category does not support transaction type "${data.transactionType}"`, status: 422 };
   }
@@ -226,8 +425,11 @@ export async function resolveCatalogChain(data) {
       isActive: true,
     });
     if (!subcategory) return { error: "Choose a valid subcategory for this category", status: 422 };
+    if (subcategory.transactionTypes?.length && !subcategory.transactionTypes.includes(data.transactionType)) {
+      return { error: `"${subcategory.name}" is not offered ${data.transactionType === "rent" ? "for rent" : "for sale"}`, status: 422 };
+    }
   }
-  if (data.itemType && subcategory && !subcategory.itemTypes.includes(data.itemType)) {
+  if (data.itemType && subcategory && subcategory.itemTypes?.length && !subcategory.itemTypes.includes(data.itemType)) {
     return { error: "Choose a valid item type for this subcategory", status: 422 };
   }
 
@@ -258,7 +460,7 @@ export async function modelABlockedByDebt(decision, userId) {
  * pass and would block every listing on the platform, so each one switches on
  * when its provider is configured:
  *   - email  -> RESEND_API_KEY
- *   - phone  -> SMS_PROVIDER_URL
+ *   - phone  -> SMS_PROVIDER (pindo | africastalking) with its credentials
  *
  * @returns {string|null} the blocking message, or null when the account is clear.
  */
@@ -273,36 +475,4 @@ export async function contactVerificationBlocker(userId) {
     return "Verify your phone number before submitting a listing. You can do this from your profile.";
   }
   return null;
-}
-
-/**
- * Every required field a listing is still missing (spec Part 9), for the admin
- * view of incomplete and abandoned forms. `submitBlocker` stops at the first
- * problem; this reports all of them so a reminder can be specific.
- *
- * @param {object} listing - a Listing document or lean object
- * @param {object} category - its category, for category-specific rules
- */
-export function missingFields(listing, category) {
-  const missing = [];
-  if (!listing.subcategory) missing.push("Subcategory");
-  if (!listing.itemType) missing.push("Item type");
-  if (!(listing.price > 0)) missing.push("Price");
-  if (!listing.contact?.ownerName?.trim()) missing.push("Owner name");
-  if (!listing.contact?.ownerPhone?.trim()) missing.push("Owner phone");
-  if (!listing.location?.area?.trim()) missing.push("Public area");
-  if (!listing.images?.length) missing.push("Listing image");
-  if (!listing.ownershipProof?.length) missing.push("Ownership document");
-  if (!listing.title || listing.title.trim().length < 3) missing.push("Title");
-  if (category?.slug === "real-estate" && !isValidRwandaLocation(listing.location || {})) {
-    missing.push("Province / district / sector");
-  }
-  return missing;
-}
-
-/** Required-field completion as a percentage, for the admin drafts view. */
-export function completionPercent(listing, category) {
-  const TOTAL = category?.slug === "real-estate" ? 10 : 9;
-  const missing = missingFields(listing, category).length;
-  return Math.max(0, Math.round(((TOTAL - missing) / TOTAL) * 100));
 }

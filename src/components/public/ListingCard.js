@@ -1,6 +1,6 @@
 import Link from "next/link";
 import {
-  Bath, BedDouble, Camera, Fuel, Gauge, MapPin, Maximize2, Settings2, ShieldCheck, Sofa, SquareParking,
+  Bath, BedDouble, Camera, Fuel, Gauge, MapPin, Maximize2, Settings2, ShieldCheck, Sofa, SquareParking, Tag,
 } from "lucide-react";
 import { formatRwf } from "@/lib/format";
 import { cardImage } from "@/lib/imageUrl";
@@ -14,7 +14,7 @@ function specsFor(l) {
   const a = l.attributes || {};
   const specs = [];
 
-  if (a.bedrooms != null && a.bedrooms !== "") specs.push([BedDouble, `${a.bedrooms} Beds`]);
+  if (a.bedrooms != null && a.bedrooms !== "") specs.push([BedDouble, a.bedrooms === "Studio" ? "Studio" : `${a.bedrooms} Beds`]);
   if (a.bathrooms != null && a.bathrooms !== "") specs.push([Bath, `${a.bathrooms} Baths`]);
   if (a.sizeSqm != null && a.sizeSqm !== "") specs.push([Maximize2, `${a.sizeSqm} m²`]);
   if (a.fuel) specs.push([Fuel, a.fuel]);
@@ -23,8 +23,12 @@ function specsFor(l) {
     specs.push([Gauge, `${new Intl.NumberFormat("en-RW").format(a.mileageKm)} km`]);
   }
   if (a.furnishing) specs.push([Sofa, a.furnishing.replace(/_/g, " ")]);
-  if (a.parking) specs.push([SquareParking, String(a.parking)]);
+  if (a.parking && a.parking !== "No") specs.push([SquareParking, a.parking === "Yes" ? "Parking" : String(a.parking)]);
 
+  // Goods, jobs and services: the first few facts their form collects.
+  for (const key of ["brand", "condition", "size", "workMode", "serviceMode", "experienceLevel", "operationalStatus"]) {
+    if (a[key]) specs.push([Tag, String(a[key])]);
+  }
   if (!specs.length && l.itemType) specs.push([Camera, l.itemType]);
   return specs.slice(0, 3);
 }

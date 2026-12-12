@@ -32,6 +32,7 @@ const SeekerRequestSchema = new Schema(
     contact: {
       name: String,
       phone: String,
+      email: String,
       preferredContactTime: String,
     },
     // Never shown to anyone but admin.

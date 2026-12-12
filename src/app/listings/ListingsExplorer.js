@@ -7,12 +7,16 @@ import { ListingCardSkeleton } from "@/components/ui/Skeleton";
 import EmptyState from "@/components/ui/EmptyState";
 import { BadgeCheck, Filter, MapPin, RotateCcw, Search, SearchX, SlidersHorizontal, Sparkles, Tag, WifiOff } from "lucide-react";
 import { RWANDA_LOCATIONS } from "@/data/locations";
+import { browseFilterFields, getListingForm, subcategoryAllowed } from "@/data/listingForms";
 import {
   ChipRow, DEAL_OPTIONS, FilterSheet, PriceRange, SelectField, SortSelect, TRUST_OPTIONS,
 } from "./FilterControls";
 
 export default function ListingsExplorer({
   initialCategory = "",
+  initialType = "",
+  initialSub = "",
+  initialFilters = {},
   initialLocation = "",
   initialQuery = "",
   initialCategories = null,
@@ -33,7 +37,11 @@ export default function ListingsExplorer({
 
   const [category, setCategory] = useState(initialCategory);
   const [location, setLocation] = useState(initialLocation);
-  const [txn, setTxn] = useState("all");
+  const [txn, setTxn] = useState(initialType === "rent" || initialType === "sale" ? initialType : "all");
+  // Category filters: subcategory slug, and { fieldKey: value } for the form's
+  // choice fields. Both reset when the category changes.
+  const [sub, setSub] = useState(initialSub);
+  const [attrFilters, setAttrFilters] = useState(initialFilters);
   const [model, setModel] = useState("all");
   const [q, setQ] = useState(initialQuery);
   const [sort, setSort] = useState("new");
@@ -61,7 +69,12 @@ export default function ListingsExplorer({
     setLoading(true);
     setFailed(false);
     const qs = new URLSearchParams();
-    if (category) qs.set("category", category);
+    if (category) {
+      qs.set("category", category);
+      if (txn !== "all") qs.set("type", txn);
+      if (sub) qs.set("sub", sub);
+      for (const [key, value] of Object.entries(attrFilters)) if (value) qs.set(`f.${key}`, value);
+    }
     if (location) qs.set("location", location);
     if (model !== "all") qs.set("model", model);
     if (q.trim()) qs.set("q", q.trim());
@@ -83,7 +96,7 @@ export default function ListingsExplorer({
         });
     }, q ? 250 : 0);
     return () => { clearTimeout(t); ctrl.abort(); };
-  }, [category, location, model, q, attempt]);
+  }, [category, location, model, q, attempt, txn, sub, attrFilters]);
 
   // The sheet sits over the page, so stop the page behind it scrolling.
   useEffect(() => {
@@ -105,7 +118,8 @@ export default function ListingsExplorer({
     return sorted; // "new" keeps API order (newest first)
   }, [listings, txn, priceMin, priceMax, sort]);
 
-  const activeCount = [category, location, txn !== "all" ? txn : "", model !== "all" ? model : "", q.trim(), priceMin, priceMax].filter(Boolean).length;
+  const activeAttrCount = Object.values(attrFilters).filter(Boolean).length + (sub ? 1 : 0);
+  const activeCount = activeAttrCount + [category, location, txn !== "all" ? txn : "", model !== "all" ? model : "", q.trim(), priceMin, priceMax].filter(Boolean).length;
   const activeCategory = cats.find((c) => c.slug === category)?.name;
 
   const categoryOptions = [
@@ -117,7 +131,45 @@ export default function ListingsExplorer({
     ...RWANDA_LOCATIONS.map((loc) => ({ value: loc, label: loc })),
   ];
 
+  function chooseCategory(slug) {
+    setCategory(slug);
+    setSub("");
+    setAttrFilters({});
+  }
+
+  // The chosen category's own filters, from its listing form.
+  const catObj = cats.find((c) => c.slug === category);
+  const subOptions = catObj
+    ? [
+        { value: "", label: "Any" },
+        ...catObj.subcategories
+          .filter((s) => txn === "all" || subcategoryAllowed(s, txn))
+          .map((s) => ({ value: s.slug, label: s.name })),
+      ]
+    : [];
+  const fieldFilters = category
+    ? browseFilterFields(category, { transactionType: txn === "all" ? undefined : txn, subcategorySlug: sub || undefined })
+    : [];
+  const categoryFilters = catObj ? (
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+      {subOptions.length > 1 && (
+        <SelectField label={getListingForm(category).subcategoryLabel || "Type"} value={sub} onChange={(v) => { setSub(v); setAttrFilters({}); }} options={subOptions} />
+      )}
+      {fieldFilters.map((f) => (
+        <SelectField
+          key={f.key}
+          label={f.label.replace(/\s*\(optional\)$/i, "")}
+          value={attrFilters[f.key] || ""}
+          onChange={(v) => setAttrFilters((a) => ({ ...a, [f.key]: v }))}
+          options={[{ value: "", label: "Any" }, ...(f.type === "yesno" ? ["Yes", "No"] : f.options).map((o) => ({ value: o, label: o }))]}
+        />
+      ))}
+    </div>
+  ) : null;
+
   function resetFilters() {
+    setSub("");
+    setAttrFilters({});
     setCategory("");
     setLocation("");
     setTxn("all");
@@ -184,8 +236,9 @@ export default function ListingsExplorer({
             </div>
 
             <div className="mt-2.5 border-t border-line/70 pt-2.5">
-              <ChipRow options={categoryOptions} value={category} onChange={setCategory} />
+              <ChipRow options={categoryOptions} value={category} onChange={chooseCategory} />
             </div>
+            {categoryFilters && <div className="mt-2.5 border-t border-line/70 pt-2.5">{categoryFilters}</div>}
           </div>
         </div>
       </div>
@@ -200,7 +253,8 @@ export default function ListingsExplorer({
       >
         <ChipRow icon={Filter} label="Deal" options={DEAL_OPTIONS} value={txn} onChange={setTxn} />
         <ChipRow icon={BadgeCheck} label="Trust" options={TRUST_OPTIONS} value={model} onChange={setModel} />
-        <ChipRow icon={Tag} label="Category" options={categoryOptions} value={category} onChange={setCategory} />
+        <ChipRow icon={Tag} label="Category" options={categoryOptions} value={category} onChange={chooseCategory} />
+        {categoryFilters}
         <ChipRow icon={MapPin} label="Area" options={locationOptions} value={location} onChange={setLocation} />
         <div>
           <p className="mb-1.5 text-xs font-bold uppercase tracking-wide text-ink-faint">Price</p>

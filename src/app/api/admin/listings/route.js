@@ -52,8 +52,8 @@ export async function GET(req) {
         assignedManagerName: l.assignedManager?.name || null,
         updatedAt: l.updatedAt,
         // Completion reporting, used by the drafts view.
-        completionPercent: completionPercent(l, category),
-        missingFields: missingFields(l, category),
+        completionPercent: completionPercent(l, category?.slug, { model: l.model }),
+        missingFields: missingFields(l, category?.slug, { model: l.model }),
       };
     }),
   });
@@ -147,7 +147,7 @@ export async function POST(req) {
   }
 
   const category = await Category.findById(listing.category).select("slug name").lean();
-  const missing = missingFields(listing, category);
+  const missing = missingFields(listing, category?.slug, { model: listing.model });
 
   const delivery = await dispatch("draft_reminder", {
     userId: listing.owner._id,

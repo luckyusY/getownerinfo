@@ -16,6 +16,7 @@ export function buildSeekerContact(request, watermark) {
     contact: {
       name: request.contact?.name,
       phone: request.contact?.phone,
+      email: request.contact?.email,
       preferredContactTime: request.contact?.preferredContactTime,
     },
   };

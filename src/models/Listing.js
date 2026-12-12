@@ -11,16 +11,42 @@ const MediaSchema = new Schema(
 );
 
 // GATED fields (revealed only after a valid TokenUnlock — Phase 4).
+// Which of these a listing carries depends on its category's form
+// (src/data/listingForms.js); all of them stay gated.
+export const CONTACT_KEYS = [
+  "ownerName",
+  "companyName",
+  "tin",
+  "managerName",
+  "whatsapp",
+  "ownerPhone",
+  "ownerPhone2",
+  "ownerEmail",
+  "keysManagerName",
+  "keysManagerPhone",
+  "keysManagerEmail",
+  "thirdPartyContact",
+  "thirdPartyName",
+  "thirdPartyPhone",
+  "thirdPartyEmail",
+  "applicationMethod",
+  "applicationLink",
+  "recruiterIntro",
+  "portfolioLinks",
+  "portfolioDescription",
+];
+
 const ContactSchema = new Schema(
-  {
-    ownerName: String,
-    ownerPhone: String,
-    keysManagerName: String,
-    keysManagerPhone: String,
-    thirdPartyContact: String,
-  },
+  Object.fromEntries(CONTACT_KEYS.map((key) => [key, String])),
   { _id: false }
 );
+
+/** Every gated contact field the listing actually has, as a plain object. */
+export function contactOf(listing) {
+  return Object.fromEntries(
+    CONTACT_KEYS.map((key) => [key, listing.contact?.[key]]).filter(([, v]) => v != null && v !== "")
+  );
+}
 
 const LocationSchema = new Schema(
   {
@@ -34,6 +60,8 @@ const LocationSchema = new Schema(
     upi: String,
     street: String,
     houseNumber: String,
+    // Google Maps pin or WhatsApp location link, as the owner pasted it.
+    mapsLink: String,
     mapsPin: { lat: Number, lng: Number },
   },
   { _id: false }
@@ -56,7 +84,7 @@ const ListingSchema = new Schema(
       enum: ["owner", "manager", "third_party"],
       default: "owner",
     },
-    representative: { name: String, phone: String, relationship: String },
+    representative: { name: String, phone: String, email: String, relationship: String },
 
     quantity: { type: Number, default: 1, min: 1 },
     price: { type: Number, required: true, min: 0 },
@@ -68,6 +96,13 @@ const ListingSchema = new Schema(
     modelReason: String,
 
     durationMonths: { type: Number, default: 1 },
+    // Model B: the posting-fee option chosen on the form (where it is a choice).
+    feeTierIndex: { type: Number, default: undefined },
+    // Model A: exclusivity period granted to getownerinfo, and when it starts.
+    exclusivityDays: { type: Number, default: undefined },
+    exclusivityStart: { type: Date, default: undefined },
+    // Model A real-estate rentals: "one_time" | "ongoing" commission.
+    commissionPlan: { type: String, default: undefined },
     expiresAt: { type: Date, index: true },
     // Set once the "expiring soon" warning has been sent, so the daily job
     // doesn't re-notify the owner every run.
@@ -77,6 +112,11 @@ const ListingSchema = new Schema(
     description: String,
     features: { type: [String], default: [] },
     images: { type: [MediaSchema], default: [] },
+    // Public attachments: manuals, floor plans, job postings, certificates.
+    documents: {
+      type: [new Schema({ url: String, publicId: String, name: String, resourceType: String }, { _id: false })],
+      default: [],
+    },
     ownershipProof: { type: [MediaSchema], default: [] }, // admin-only
 
     // Pricing snapshot for Model B paid listings
@@ -85,6 +125,8 @@ const ListingSchema = new Schema(
       vatPortion: Number,
       discountRate: Number,
       months: Number,
+      baseMonthlyFee: Number,
+      tierLabel: String,
     },
     paymentStatus: {
       type: String,
@@ -140,6 +182,7 @@ ListingSchema.methods.toPublicJSON = function () {
     description: this.description,
     features: this.features,
     images: this.images.map((m) => m.url),
+    documents: (this.documents || []).map((d) => ({ url: d.url, name: d.name || "Attachment" })),
     category: this.category?.toString?.() || this.category,
     subcategory: this.subcategory?.toString?.() || this.subcategory,
     itemType: this.itemType,
@@ -169,13 +212,7 @@ ListingSchema.methods.toFullJSON = function ({ includeProof = false } = {}) {
   return {
     ...pub,
     contactLocked: false,
-    contact: {
-      ownerName: this.contact?.ownerName,
-      ownerPhone: this.contact?.ownerPhone,
-      keysManagerName: this.contact?.keysManagerName,
-      keysManagerPhone: this.contact?.keysManagerPhone,
-      thirdPartyContact: this.contact?.thirdPartyContact,
-    },
+    contact: contactOf(this),
     location: {
       country: this.location?.country || "Rwanda",
       province: this.location?.province,
@@ -186,6 +223,7 @@ ListingSchema.methods.toFullJSON = function ({ includeProof = false } = {}) {
       upi: this.location?.upi,
       street: this.location?.street,
       houseNumber: this.location?.houseNumber,
+      mapsLink: this.location?.mapsLink,
       // Only a pin with real coordinates; an empty subdocument would be echoed
       // straight back on an edit and fail validation.
       mapsPin:
@@ -196,6 +234,10 @@ ListingSchema.methods.toFullJSON = function ({ includeProof = false } = {}) {
     ownerType: this.ownerType,
     representative: this.representative,
     durationMonths: this.durationMonths,
+    feeTierIndex: this.feeTierIndex,
+    exclusivityDays: this.exclusivityDays,
+    exclusivityStart: this.exclusivityStart,
+    commissionPlan: this.commissionPlan,
     expiresAt: this.expiresAt,
     listingFee: this.listingFee,
     paymentStatus: this.paymentStatus,

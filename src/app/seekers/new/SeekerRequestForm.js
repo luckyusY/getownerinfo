@@ -3,9 +3,9 @@
 import { useEffect, useState } from "react";
 import { useToast } from "@/components/ui/Toast";
 import { useRouter } from "next/navigation";
-import { Banknote, CalendarDays, MapPin, MessageSquareText, Phone, Tags, User } from "lucide-react";
+import { Banknote, CalendarDays, ListChecks, Mail, MapPin, MessageSquareText, Phone, Tags, User } from "lucide-react";
 import { FormField, FormSection, SegmentedControl, SelectInput, SubmitButton, TextareaInput, TextInput } from "@/components/ui/Form";
-import { RWANDA_LOCATIONS } from "@/data/locations";
+import administrativeUnits from "@/data/rwandaAdministrativeUnits.json";
 
 export default function SeekerRequestForm() {
   const router = useRouter();
@@ -14,13 +14,16 @@ export default function SeekerRequestForm() {
   const [postFee, setPostFee] = useState(null);
   const [form, setForm] = useState({
     categorySlug: "",
+    subcategoryId: "",
+    province: "",
+    district: "",
     budgetMin: "",
     budgetMax: "",
     preferredLocation: "",
     quantityType: "",
     details: "",
     validityDays: 30,
-    contact: { name: "", phone: "", preferredContactTime: "" },
+    contact: { name: "", phone: "", email: "", preferredContactTime: "" },
   });
   const [loading, setLoading] = useState(false);
 
@@ -31,6 +34,10 @@ export default function SeekerRequestForm() {
     });
   }, []);
 
+  const category = catalog.find((c) => c.slug === form.categorySlug);
+  const province = administrativeUnits.provinces.find((p) => p.name === form.province);
+  const phoneOk = !form.contact.phone || /^\+[0-9][0-9 ()-]{6,22}$/.test(form.contact.phone.trim());
+
   async function submit(e) {
     e.preventDefault();
     setLoading(true);
@@ -39,7 +46,12 @@ export default function SeekerRequestForm() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          ...form,
+          categorySlug: form.categorySlug,
+          subcategoryId: form.subcategoryId || undefined,
+          preferredLocation: [form.district, form.province].filter(Boolean).join(", ") || undefined,
+          quantityType: form.quantityType,
+          details: form.details,
+          contact: form.contact,
           budgetMin: Number(form.budgetMin) || 0,
           budgetMax: Number(form.budgetMax) || 0,
           validityDays: Number(form.validityDays),
@@ -58,7 +70,7 @@ export default function SeekerRequestForm() {
         throw new Error("Payment is pending, but the payment provider did not return a checkout link. Please contact support before submitting again.");
       }
       toast("Request posted", { type: "success" });
-      router.push("/dashboard/buyer");
+      router.push("/dashboard/requests");
       router.refresh();
     } catch (err) {
       toast(err.message, { type: "error" });
@@ -70,17 +82,26 @@ export default function SeekerRequestForm() {
   return (
     <div className="mx-auto max-w-3xl px-4 py-10">
       <FormSection
-        eyebrow="Buyer request"
+        eyebrow="Client request"
         title="Post a request"
         description="Tell owners what you are looking for. Your contact stays hidden until someone pays the view token."
       >
         <form onSubmit={submit} className="space-y-5">
           <FormField label="Category" required>
-            <SelectInput icon={Tags} value={form.categorySlug} onChange={(e) => setForm({ ...form, categorySlug: e.target.value })} required>
+            <SelectInput icon={Tags} value={form.categorySlug} onChange={(e) => setForm({ ...form, categorySlug: e.target.value, subcategoryId: "" })} required>
               <option value="">Select category</option>
               {catalog.map((c) => <option key={c.slug} value={c.slug}>{c.name}</option>)}
             </SelectInput>
           </FormField>
+
+          {category && (
+            <FormField label="Subcategory" required>
+              <SelectInput icon={ListChecks} value={form.subcategoryId} onChange={(e) => setForm({ ...form, subcategoryId: e.target.value })} required>
+                <option value="">Select subcategory</option>
+                {category.subcategories.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+              </SelectInput>
+            </FormField>
+          )}
 
           <div className="grid gap-4 sm:grid-cols-2">
             <FormField label="Budget min (Rwf)">
@@ -92,13 +113,22 @@ export default function SeekerRequestForm() {
           </div>
 
           <div className="grid gap-4 sm:grid-cols-2">
-            <FormField label="Preferred location">
-              <SelectInput icon={MapPin} value={form.preferredLocation} onChange={(e) => setForm({ ...form, preferredLocation: e.target.value })}>
-                <option value="">Any location</option>
-                {RWANDA_LOCATIONS.map((loc) => <option key={loc} value={loc}>{loc}</option>)}
+            <FormField label="Preferred city / province">
+              <SelectInput icon={MapPin} value={form.province} onChange={(e) => setForm({ ...form, province: e.target.value, district: "" })}>
+                <option value="">Anywhere in Rwanda</option>
+                {administrativeUnits.provinces.map((p) => <option key={p.name} value={p.name}>{p.name}</option>)}
               </SelectInput>
             </FormField>
-            <FormField label="Quantity / type">
+            <FormField label="Preferred district">
+              <SelectInput icon={MapPin} disabled={!province} value={form.district} onChange={(e) => setForm({ ...form, district: e.target.value })}>
+                <option value="">Any district</option>
+                {(province?.districts || []).map((d) => <option key={d.name} value={d.name}>{d.name}</option>)}
+              </SelectInput>
+            </FormField>
+          </div>
+
+          <div className="grid gap-4 sm:grid-cols-2">
+            <FormField label="Quantity / type" hint="e.g. 1 house, 3 bedrooms; 2 laptops">
               <TextInput icon={Tags} value={form.quantityType} onChange={(e) => setForm({ ...form, quantityType: e.target.value })} />
             </FormField>
           </div>
@@ -132,8 +162,11 @@ export default function SeekerRequestForm() {
             <FormField label="Contact name" hint="Defaults to your account name if left blank.">
               <TextInput icon={User} value={form.contact.name} onChange={(e) => setForm({ ...form, contact: { ...form.contact, name: e.target.value } })} />
             </FormField>
-            <FormField label="Contact phone">
-              <TextInput icon={Phone} value={form.contact.phone} onChange={(e) => setForm({ ...form, contact: { ...form.contact, phone: e.target.value } })} />
+            <FormField label="Contact phone (with country code)" error={phoneOk ? null : "Start with the country code, e.g. +250 788 000 000"} hint="Defaults to your account phone if left blank.">
+              <TextInput icon={Phone} type="tel" placeholder="+250 7XX XXX XXX" aria-invalid={!phoneOk} value={form.contact.phone} onChange={(e) => setForm({ ...form, contact: { ...form.contact, phone: e.target.value } })} />
+            </FormField>
+            <FormField label="Contact email" hint="Defaults to your account email if left blank.">
+              <TextInput icon={Mail} type="email" value={form.contact.email} onChange={(e) => setForm({ ...form, contact: { ...form.contact, email: e.target.value } })} />
             </FormField>
           </div>
 
@@ -141,7 +174,7 @@ export default function SeekerRequestForm() {
             <TextInput icon={CalendarDays} value={form.contact.preferredContactTime} onChange={(e) => setForm({ ...form, contact: { ...form.contact, preferredContactTime: e.target.value } })} placeholder="e.g. weekdays after 5pm" />
           </FormField>
 
-          <SubmitButton className="w-full" loading={loading} disabled={!form.categorySlug || form.details.length < 3 || postFee == null}>
+          <SubmitButton className="w-full" loading={loading} disabled={!form.categorySlug || !form.subcategoryId || form.details.length < 3 || !phoneOk || postFee == null}>
             {loading ? "Processing…" : postFee == null ? "Loading fee…" : `Pay ${new Intl.NumberFormat("en-RW").format(postFee)} Rwf & publish`}
           </SubmitButton>
         </form>

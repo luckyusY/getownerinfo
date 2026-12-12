@@ -1,4 +1,5 @@
-// Notification dispatch. Sends real email via Resend when RESEND_API_KEY is set;
+// Notification dispatch. Sends real email via Resend when RESEND_API_KEY is set,
+// and real SMS through Pindo or Africa's Talking when SMS_PROVIDER is set;
 // otherwise logs server-side so dev flows still work.
 //
 // Callers must check the returned `delivered` flag. An OTP that was never
@@ -12,10 +13,55 @@ const EMAIL_FROM = process.env.EMAIL_FROM || "getownerinfo <onboarding@resend.de
 
 export const emailConfigured = () => Boolean(RESEND_API_KEY);
 
-// No SMS provider is wired up yet. Callers use this to decide whether a phone
-// OTP can actually reach the user, rather than gating a flow they cannot pass.
-const SMS_PROVIDER = process.env.SMS_PROVIDER_URL || "";
-export const smsConfigured = () => Boolean(SMS_PROVIDER);
+// SMS: Pindo (pindo.io, Rwanda) or Africa's Talking, chosen by SMS_PROVIDER.
+//   SMS_PROVIDER=pindo           PINDO_API_TOKEN, SMS_SENDER_ID (optional)
+//   SMS_PROVIDER=africastalking  AT_USERNAME, AT_API_KEY, SMS_SENDER_ID (optional)
+// Callers use smsConfigured() to decide whether a phone OTP can actually
+// reach the user, rather than gating a flow they cannot pass.
+const SMS_PROVIDER = (process.env.SMS_PROVIDER || "").toLowerCase();
+const SMS_SENDER_ID = process.env.SMS_SENDER_ID || "";
+export const smsConfigured = () =>
+  (SMS_PROVIDER === "pindo" && Boolean(process.env.PINDO_API_TOKEN)) ||
+  (SMS_PROVIDER === "africastalking" && Boolean(process.env.AT_USERNAME && process.env.AT_API_KEY));
+
+/** "+250 788 123 456" / "0788123456" -> "+250788123456" (Rwanda is assumed for local numbers). */
+export function toE164(phone) {
+  const digits = String(phone || "").replace(/[^\d+]/g, "");
+  if (digits.startsWith("+")) return digits;
+  if (digits.startsWith("250")) return `+${digits}`;
+  if (digits.startsWith("07")) return `+250${digits.slice(1)}`;
+  return digits ? `+${digits}` : "";
+}
+
+async function sendSms({ to, message }) {
+  const number = toE164(to);
+  if (!/^\+\d{8,15}$/.test(number)) throw new Error("Invalid phone number for SMS");
+  if (SMS_PROVIDER === "pindo") {
+    const res = await fetch("https://api.pindo.io/v1/sms/", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${process.env.PINDO_API_TOKEN}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ to: number, text: message, sender: SMS_SENDER_ID || "PindoTest" }),
+    });
+    if (!res.ok) throw new Error(`Pindo ${res.status}: ${await res.text().catch(() => "")}`);
+    return res.json().catch(() => ({}));
+  }
+  if (SMS_PROVIDER === "africastalking") {
+    const form = new URLSearchParams({ username: process.env.AT_USERNAME, to: number, message });
+    if (SMS_SENDER_ID) form.set("from", SMS_SENDER_ID);
+    const host = process.env.AT_USERNAME === "sandbox" ? "api.sandbox.africastalking.com" : "api.africastalking.com";
+    const res = await fetch(`https://${host}/version1/messaging`, {
+      method: "POST",
+      headers: { apiKey: process.env.AT_API_KEY, Accept: "application/json", "Content-Type": "application/x-www-form-urlencoded" },
+      body: form.toString(),
+    });
+    if (!res.ok) throw new Error(`Africa's Talking ${res.status}: ${await res.text().catch(() => "")}`);
+    const json = await res.json().catch(() => ({}));
+    const status = json?.SMSMessageData?.Recipients?.[0]?.status;
+    if (status && status !== "Success") throw new Error(`Africa's Talking: ${status}`);
+    return json;
+  }
+  throw new Error("No SMS provider configured");
+}
 
 async function sendEmail({ to, subject, message }) {
   const res = await fetch("https://api.resend.com/emails", {
@@ -50,6 +96,17 @@ export async function notify({ to, channel = "in_app", subject, message, meta })
     } catch (err) {
       console.error("notify.email failed:", err?.message || err);
       return { ok: false, delivered: false, channel, error: err?.message || "Email send failed" };
+    }
+  }
+
+  if (channel === "sms" && smsConfigured() && to) {
+    try {
+      // Plain, short text: an SMS has no subject line.
+      await sendSms({ to, message: subject && !String(message || "").includes(subject) ? `${subject}: ${message}` : message });
+      return { ok: true, delivered: true, channel };
+    } catch (err) {
+      console.error("notify.sms failed:", err?.message || err);
+      return { ok: false, delivered: false, channel, error: err?.message || "SMS send failed" };
     }
   }
 

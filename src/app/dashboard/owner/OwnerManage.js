@@ -29,6 +29,7 @@ export default function OwnerManage({ status = null, showListings = true, showFi
   const [reportFor, setReportFor] = useState(null);
   const [outcome, setOutcome] = useState("sold");
   const [finalAmount, setFinalAmount] = useState("");
+  const [contractMonths, setContractMonths] = useState("12");
   const [busy, setBusy] = useState(false);
 
   async function load() {
@@ -50,6 +51,7 @@ export default function OwnerManage({ status = null, showListings = true, showFi
     try {
       const body = { outcome };
       if (outcome !== "not_concluded") body.finalAmount = Number(finalAmount);
+      if (outcome === "rented" && contractMonths) body.contractMonths = Number(contractMonths);
       const res = await fetch(`/api/listings/${id}/outcome`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -154,7 +156,7 @@ export default function OwnerManage({ status = null, showListings = true, showFi
 
       {showFinance && commissions.length > 0 && (
         <section>
-          <SectionHeading title="Commissions (Model A)" />
+          <SectionHeading title="Marketing Fees (Model A)" />
           {/* Six columns at 680px put both the invoice and the Pay button
               past a phone's right edge — the whole point of the section. */}
           <ul className="grid gap-3 md:hidden">
@@ -293,8 +295,14 @@ export default function OwnerManage({ status = null, showListings = true, showFi
                     </div>
                     {outcome !== "not_concluded" && (
                       <div>
-                        <label className="label">Final amount (Rwf)</label>
+                        <label className="label">{outcome === "rented" ? "Monthly rent agreed (Rwf)" : "Final amount (Rwf)"}</label>
                         <input type="number" className="input" value={finalAmount} onChange={(e) => setFinalAmount(e.target.value)} />
+                      </div>
+                    )}
+                    {outcome === "rented" && (
+                      <div>
+                        <label className="label">Contract length (months)</label>
+                        <input type="number" min="1" className="input" value={contractMonths} onChange={(e) => setContractMonths(e.target.value)} />
                       </div>
                     )}
                     <div className="flex items-end">
@@ -303,7 +311,7 @@ export default function OwnerManage({ status = null, showListings = true, showFi
                       </button>
                     </div>
                     {l.model === "A" && outcome !== "not_concluded" && (
-                      <p className="text-xs text-ink-soft sm:col-span-3">A commission invoice will be generated automatically for this Model A deal.</p>
+                      <p className="text-xs text-ink-soft sm:col-span-3">A marketing fee invoice will be generated automatically for this Model A deal.</p>
                     )}
                   </div>
                 )}

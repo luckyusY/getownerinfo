@@ -10,11 +10,10 @@ import { ROLES, SELLER_ROLES, LISTING_STATUS, LISTING_MODELS, PAYMENT_STATUS } f
 import {
   listingInputSchema,
   resolveModel,
-  listingFeeFor,
-  sanitizeAttributes,
-  sanitizeLocation,
+  listingFieldsFrom,
+  quantityBlocker,
   submitBlocker,
-  expiryFor,
+
   resolveCatalogChain,
   modelABlockedByDebt,
   contactVerificationBlocker,
@@ -45,6 +44,13 @@ async function withCategorySlug(listing) {
     // toPublicJSON() flattens images to URLs; the edit form needs the full
     // media objects so re-submitting keeps the existing uploads.
     images: listing.images.map((m) => ({ url: m.url, publicId: m.publicId })),
+    documents: (listing.documents || []).map((d) => ({
+      url: d.url,
+      publicId: d.publicId,
+      name: d.name || "",
+      resourceType: d.resourceType || "raw",
+    })),
+    exclusivityStart: listing.exclusivityStart ? listing.exclusivityStart.toISOString().slice(0, 10) : "",
   };
 }
 
@@ -121,18 +127,21 @@ export async function PATCH(req, { params }) {
   if (chain.error) return fail(chain.error, chain.status);
   const { category, subcategory } = chain;
 
-  if (data.submit) {
-    const contactBlocker = await contactVerificationBlocker(listing.owner);
-    if (contactBlocker) return fail(contactBlocker, 403);
-    const blocker = submitBlocker(data, category, { subcategory });
-    if (blocker) return fail(blocker, 422);
-  }
+  const quantityIssue = quantityBlocker(data, category);
+  if (quantityIssue) return fail(quantityIssue, 422);
 
   const settings = await getSettings(PlatformSettings, DEFAULT_SETTINGS);
 
   const resolved = resolveModel(data, category);
   if (resolved.error) return fail(resolved.error, 422);
   const { decision } = resolved;
+
+  if (data.submit) {
+    const contactBlocker = await contactVerificationBlocker(listing.owner);
+    if (contactBlocker) return fail(contactBlocker, 403);
+    const blocker = submitBlocker(data, category, { subcategory, model: decision.model });
+    if (blocker) return fail(blocker, 422);
+  }
 
   // Debt only blocks opening a NEW exclusive listing, so it applies when this
   // edit is what turns the draft into a Model A submission.
@@ -144,30 +153,8 @@ export async function PATCH(req, { params }) {
     if (agreementIssue) return fail(agreementIssue, 422);
   }
 
-  const listingFee = listingFeeFor(decision, category, data, settings);
-
-  listing.category = category._id;
-  listing.subcategory = data.subcategoryId || undefined;
-  listing.itemType = data.itemType;
-  listing.attributes = sanitizeAttributes(category.slug, data.attributes);
-  listing.transactionType = data.transactionType;
-  listing.ownerType = data.ownerType;
-  listing.representative = data.representative;
-  listing.quantity = data.quantity;
-  listing.price = data.price;
-  listing.location = sanitizeLocation(category.slug, data.location);
-  listing.contact = data.contact;
-  listing.model = decision.model;
-  listing.eligibleForA = decision.eligibleForA;
-  listing.modelReason = decision.reason;
-  listing.durationMonths = data.durationMonths;
-  listing.expiresAt = expiryFor(data.durationMonths);
-  listing.title = data.title;
-  listing.description = data.description;
-  listing.features = data.features;
-  listing.images = data.images;
-  listing.ownershipProof = data.ownershipProof;
-  listing.listingFee = listingFee;
+  // Same stored shape as a listing created in one pass.
+  listing.set(listingFieldsFrom(data, { category, subcategory, decision, settings }));
 
   if (!data.submit) {
     // Still a draft: keep it out of moderation and clear any stale rejection.
@@ -231,7 +218,7 @@ export async function PATCH(req, { params }) {
         targetId: listing._id,
         meta: {
           model: decision.model,
-          amount: listingFee.total,
+          amount: listing.listingFee?.total,
           paymentId: checkout.payment._id.toString(),
         },
       });

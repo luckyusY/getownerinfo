@@ -27,6 +27,8 @@ export async function loadCatalog() {
       slug: s.slug,
       name: s.name,
       itemTypes: s.itemTypes,
+      custom: Boolean(s.custom),
+      transactionTypes: s.transactionTypes || [],
     });
     return acc;
   }, {});

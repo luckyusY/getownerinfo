@@ -47,6 +47,13 @@ export default async function ListingsPage({ searchParams }) {
         <div className="mt-6">
           <ListingsExplorer
             initialCategory={searchParams?.category || ""}
+            initialType={searchParams?.type || ""}
+            initialSub={searchParams?.sub || ""}
+            initialFilters={Object.fromEntries(
+              Object.entries(searchParams || {})
+                .filter(([k, v]) => k.startsWith("f.") && typeof v === "string")
+                .map(([k, v]) => [k.slice(2), v])
+            )}
             initialLocation={searchParams?.location || ""}
             initialQuery={searchParams?.q || ""}
             initialCategories={catalog?.categories || null}

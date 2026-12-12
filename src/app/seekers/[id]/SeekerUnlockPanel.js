@@ -250,6 +250,12 @@ function RevealedContact({ revealed, isSeeker }) {
               }
             />
           )}
+          {c.email && (
+            <Field
+              k="Email"
+              v={<a href={`mailto:${c.email}`} className="font-semibold text-emerald-950 underline">{c.email}</a>}
+            />
+          )}
           {c.preferredContactTime && <Field k="Best time" v={c.preferredContactTime} />}
         </dl>
       )}

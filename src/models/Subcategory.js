@@ -9,6 +9,10 @@ const SubcategorySchema = new Schema(
     name: { type: String, required: true },
     // Item types are short labels; kept inline since they have no own behavior.
     itemTypes: { type: [String], default: [] },
+    // "Other" subcategories: the owner describes the item in their own words.
+    custom: { type: Boolean, default: false },
+    // Restricts the subcategory to "rent" or "sale"; empty means both.
+    transactionTypes: { type: [String], default: [] },
     isActive: { type: Boolean, default: true },
     sortOrder: { type: Number, default: 0 },
   },

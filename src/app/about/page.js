@@ -20,7 +20,7 @@ export default function AboutPage() {
             ["Our mission", "Make finding the real owner simple, direct, and trustworthy."],
             ["Reviewed first", "Every listing is checked by our team before it goes live. Owners who also submit identity documents carry a verified badge."],
             ["Privacy by design", "Contact and exact location stay hidden until a token fee is paid."],
-            ["Fair and accountable", "Commission and penalty enforcement helps keep deals honest."],
+            ["Fair and accountable", "Marketing Fee and penalty enforcement helps keep deals honest."],
           ].map(([t, b]) => (
             <div key={t} className="card">
               <h2 className="font-display text-lg font-semibold text-ink">{t}</h2>

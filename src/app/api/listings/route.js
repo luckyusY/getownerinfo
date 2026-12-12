@@ -1,6 +1,8 @@
 import { connectDB } from "@/lib/db";
 import Listing from "@/models/Listing";
 import Category from "@/models/Category";
+import Subcategory from "@/models/Subcategory";
+import { browseFilterFields } from "@/data/listingForms";
 import PlatformSettings, { getSettings } from "@/models/PlatformSettings";
 import { DEFAULT_SETTINGS } from "@/data/catalog";
 import { escapeRegex, publicListingFilter, verifiedOwnerIds } from "@/lib/listingQuery";
@@ -10,11 +12,9 @@ import { SELLER_ROLES, LISTING_STATUS, LISTING_MODELS, PAYMENT_STATUS } from "@/
 import {
   listingInputSchema,
   resolveModel,
-  listingFeeFor,
-  sanitizeAttributes,
-  sanitizeLocation,
+  listingFieldsFrom,
+  quantityBlocker,
   submitBlocker,
-  expiryFor,
   resolveCatalogChain,
   modelABlockedByDebt,
   contactVerificationBlocker,
@@ -48,12 +48,8 @@ export async function POST(req) {
   if (chain.error) return fail(chain.error, chain.status);
   const { category, subcategory } = chain;
 
-  if (data.submit) {
-    const contactBlocker = await contactVerificationBlocker(guard.session.sub);
-    if (contactBlocker) return fail(contactBlocker, 403);
-    const blocker = submitBlocker(data, category, { subcategory });
-    if (blocker) return fail(blocker, 422);
-  }
+  const quantityIssue = quantityBlocker(data, category);
+  if (quantityIssue) return fail(quantityIssue, 422);
 
   const settings = await getSettings(PlatformSettings, DEFAULT_SETTINGS);
 
@@ -61,6 +57,13 @@ export async function POST(req) {
   const resolved = resolveModel(data, category);
   if (resolved.error) return fail(resolved.error, 422);
   const { decision } = resolved;
+
+  if (data.submit) {
+    const contactBlocker = await contactVerificationBlocker(guard.session.sub);
+    if (contactBlocker) return fail(contactBlocker, 403);
+    const blocker = submitBlocker(data, category, { subcategory, model: decision.model });
+    if (blocker) return fail(blocker, 422);
+  }
 
   const debtBlocker = await modelABlockedByDebt(decision, guard.session.sub);
   if (debtBlocker) return fail(debtBlocker, 402);
@@ -89,7 +92,8 @@ export async function POST(req) {
     if (agreementIssue) return fail(agreementIssue, 422);
   }
 
-  const listingFee = listingFeeFor(decision, category, data, settings);
+  const fields = listingFieldsFrom(data, { category, subcategory, decision, settings });
+  const listingFee = fields.listingFee;
   // Model B requires payment before activation.
   const paymentStatus =
     decision.model === LISTING_MODELS.B && data.submit ? PAYMENT_STATUS.PENDING : "not_required";
@@ -103,28 +107,7 @@ export async function POST(req) {
 
   const listing = await Listing.create({
     owner: guard.session.sub,
-    category: category._id,
-    subcategory: data.subcategoryId || undefined,
-    itemType: data.itemType,
-    attributes: sanitizeAttributes(category.slug, data.attributes),
-    transactionType: data.transactionType,
-    ownerType: data.ownerType,
-    representative: data.representative,
-    quantity: data.quantity,
-    price: data.price,
-    location: sanitizeLocation(category.slug, data.location),
-    contact: data.contact,
-    model: decision.model,
-    eligibleForA: decision.eligibleForA,
-    modelReason: decision.reason,
-    durationMonths: data.durationMonths,
-    expiresAt: expiryFor(data.durationMonths),
-    title: data.title,
-    description: data.description,
-    features: data.features,
-    images: data.images,
-    ownershipProof: data.ownershipProof,
-    listingFee,
+    ...fields,
     paymentStatus,
     status,
   });
@@ -207,6 +190,24 @@ export async function GET(req) {
     const cat = await Category.findOne({ slug: categorySlug });
     if (cat) query.category = cat._id;
     else return ok({ listings: [] });
+
+    // Category filters: a subcategory, then ?f.<field>=<value> for the form's
+    // choice fields. Values outside a field's options are ignored rather than
+    // trusted into the query.
+    const type = searchParams.get("type");
+    if (type === "rent" || type === "sale") query.transactionType = type;
+    const subSlug = searchParams.get("sub");
+    let sub = null;
+    if (subSlug) {
+      sub = await Subcategory.findOne({ category: cat._id, slug: subSlug }).select("_id slug").lean();
+      if (!sub) return ok({ listings: [] });
+      query.subcategory = sub._id;
+    }
+    for (const field of browseFilterFields(cat.slug, { transactionType: query.transactionType, subcategorySlug: sub?.slug })) {
+      const value = searchParams.get(`f.${field.key}`);
+      const options = field.type === "yesno" ? ["Yes", "No"] : field.options;
+      if (value && options.includes(value)) query[`attributes.${field.key}`] = value;
+    }
   }
   const model = searchParams.get("model");
   if (model === "A" || model === "B") query.model = model;

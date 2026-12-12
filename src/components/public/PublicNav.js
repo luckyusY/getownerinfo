@@ -16,17 +16,17 @@ const MENUS = [
       {
         title: "Property",
         links: [
-          ["Houses for sale", "/listings?category=real-estate&type=sale"],
-          ["Apartments", "/listings?category=real-estate&type=sale&item=Apartment"],
-          ["Land & plots", "/listings?category=real-estate&type=sale&sub=land"],
+          ["Houses for sale", "/listings?category=real-estate&type=sale&sub=house-villa"],
+          ["Apartments", "/listings?category=real-estate&type=sale&sub=apartment"],
+          ["Land & plots", "/listings?category=real-estate&type=sale&sub=land-plot"],
         ],
       },
       {
         title: "Vehicles & assets",
         links: [
-          ["Cars", "/listings?category=vehicles"],
+          ["Cars", "/listings?category=vehicles&sub=cars"],
           ["Motorcycles", "/listings?category=vehicles&sub=motorcycles"],
-          ["Machinery", "/listings?category=business-industry"],
+          ["Businesses for sale", "/listings?category=business-industry"],
         ],
       },
       {
@@ -34,6 +34,8 @@ const MENUS = [
         links: [
           ["Furniture", "/listings?category=home-office-furniture"],
           ["Appliances", "/listings?category=home-appliances"],
+          ["Electronics", "/listings?category=electronics"],
+          ["Fashion & beauty", "/listings?category=fashion-beauty"],
           ["Made in Rwanda", "/listings?category=made-in-rwanda"],
         ],
       },
@@ -46,17 +48,17 @@ const MENUS = [
       {
         title: "Residential",
         links: [
-          ["Apartments to rent", "/listings?category=real-estate&type=rent"],
-          ["Houses to rent", "/listings?category=real-estate&type=rent&item=House"],
-          ["Studios", "/listings?category=real-estate&type=rent&item=Studio"],
+          ["Apartments to rent", "/listings?category=real-estate&type=rent&sub=apartment"],
+          ["Houses to rent", "/listings?category=real-estate&type=rent&sub=house-villa"],
+          ["Studios", "/listings?category=real-estate&type=rent&sub=studio-room"],
         ],
       },
       {
         title: "Commercial",
         links: [
-          ["Offices", "/listings?category=real-estate&type=rent&sub=commercial"],
-          ["Shops", "/listings?category=real-estate&type=rent&item=Shop"],
-          ["Warehouses", "/listings?category=real-estate&type=rent&item=Warehouse"],
+          ["Offices", "/listings?category=real-estate&type=rent&sub=commercial&f.propertyUse=Office"],
+          ["Shops", "/listings?category=real-estate&type=rent&sub=commercial&f.propertyUse=Shop"],
+          ["Warehouses", "/listings?category=real-estate&type=rent&sub=commercial&f.propertyUse=Warehouse"],
         ],
       },
       {
@@ -91,7 +93,19 @@ const MENUS = [
       },
     ],
   },
-  { label: "Post a Request", href: "/seekers/new" },
+  {
+    label: "Client Request",
+    href: "/seekers",
+    groups: [
+      {
+        title: "Client requests",
+        links: [
+          ["View Requests", "/seekers"],
+          ["Post Request", "/seekers/new"],
+        ],
+      },
+    ],
+  },
   { label: "How It Works", href: "/#how" },
   {
     label: "Explore",
@@ -101,7 +115,7 @@ const MENUS = [
         title: "Discover",
         links: [
           ["All listings", "/listings"],
-          ["Buyer requests", "/seekers"],
+          ["Client requests", "/seekers"],
           ["Popular locations", "/#locations"],
         ],
       },

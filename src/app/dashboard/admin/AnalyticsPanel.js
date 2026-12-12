@@ -10,7 +10,7 @@ function money(n) {
 const TYPE_LABELS = {
   token_fee: "Token fees",
   listing_fee: "Listing fees",
-  commission: "Commissions",
+  commission: "Marketing Fees",
   penalty: "Penalties",
   seeker_post: "Seeker posts",
   seeker_view: "Seeker views",

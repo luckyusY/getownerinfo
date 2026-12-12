@@ -14,7 +14,7 @@ const PAYMENT_LABELS = {
   [PAYMENT_TYPES.LISTING_FEE]: "your listing fee",
   [PAYMENT_TYPES.SEEKER_POST]: "posting your request",
   [PAYMENT_TYPES.SEEKER_VIEW]: "viewing a buyer request",
-  [PAYMENT_TYPES.COMMISSION]: "your commission invoice",
+  [PAYMENT_TYPES.COMMISSION]: "your marketing fee invoice",
   [PAYMENT_TYPES.PENALTY]: "settling a penalty",
 };
 

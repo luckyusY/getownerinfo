@@ -1,6 +1,6 @@
 import { notFound } from "next/navigation";
 import Link from "next/link";
-import { ArrowLeft, BadgeCheck, CalendarDays, Eye, KeyRound, LayoutDashboard, Lock, MapPin, ShieldAlert, Store, UserPlus } from "lucide-react";
+import { ArrowLeft, BadgeCheck, CalendarDays, Eye, FileText, KeyRound, LayoutDashboard, Lock, MapPin, ShieldAlert, Store, UserPlus } from "lucide-react";
 import SiteHeader from "@/components/SiteHeader";
 import SiteFooter from "@/components/SiteFooter";
 import { connectDB } from "@/lib/db";
@@ -9,7 +9,8 @@ import Category from "@/models/Category";
 import User from "@/models/User";
 import TokenUnlock from "@/models/TokenUnlock";
 import { getSession } from "@/lib/auth";
-import { buildRevealedContact } from "@/lib/unlockService";
+import { buildRevealedContact, activePackFor } from "@/lib/unlockService";
+import { packOffersFor, tokenGroupFor, TOKEN_GROUPS } from "@/data/tokenPacks";
 import { LISTING_STATUS, ROLES, SELLER_ROLES } from "@/lib/constants";
 import { publicListingFilter, verifiedOwnerIds } from "@/lib/listingQuery";
 import { formatRwf, formatDate } from "@/lib/format";
@@ -21,6 +22,7 @@ import FavoriteButton from "@/components/FavoriteButton";
 import ShareButton from "@/components/ShareButton";
 import ReportButton from "@/components/ReportButton";
 import PropertyCard from "@/components/PropertyCard";
+import { getListingForm } from "@/data/listingForms";
 
 /**
  * What the token actually buys on *this* listing.
@@ -38,13 +40,23 @@ function unlockIncludes(listing) {
   const address = [
     where.upi && "UPI",
     where.street && "street",
+    where.houseNumber && "house number",
+    where.mapsLink && "map location",
     Number.isFinite(where.mapsPin?.lat) && Number.isFinite(where.mapsPin?.lng) && "map pin",
   ].filter(Boolean);
 
   return [
     {
-      label: "Owner's full name & phone",
+      label: "Owner's full name, phone & email",
       has: Boolean(c.ownerName || c.ownerPhone),
+    },
+    {
+      label: "WhatsApp / second phone number",
+      has: Boolean(c.whatsapp || c.ownerPhone2),
+    },
+    {
+      label: "Company, TIN & representative",
+      has: Boolean(c.companyName || c.tin || c.managerName),
     },
     {
       label: "Keys manager / caretaker contact",
@@ -52,7 +64,15 @@ function unlockIncludes(listing) {
     },
     {
       label: "Other named contact",
-      has: Boolean(c.thirdPartyContact),
+      has: Boolean(c.thirdPartyContact || c.thirdPartyName),
+    },
+    {
+      label: "How to apply",
+      has: Boolean(c.applicationMethod || c.applicationLink),
+    },
+    {
+      label: "Portfolio",
+      has: Boolean(c.portfolioLinks || c.portfolioDescription),
     },
     {
       label: address.length ? `Exact address (${address.join(", ")})` : "Exact address",
@@ -61,20 +81,6 @@ function unlockIncludes(listing) {
   ].filter((item) => item.has);
 }
 
-const ATTRIBUTE_LABELS = {
-  bedrooms: "Bedrooms",
-  bathrooms: "Bathrooms",
-  toilets: "Toilets",
-  floor: "Floor",
-  sizeSqm: "Size (m²)",
-  propertyUse: "Property use",
-  furnishing: "Furnishing",
-  parking: "Parking",
-  availability: "Availability",
-  leaseTerm: "Lease term",
-  amenities: "Amenities",
-  specialFeatures: "Special features",
-};
 
 export const dynamic = "force-dynamic";
 
@@ -126,7 +132,14 @@ export default async function ListingDetail({ params }) {
   const listingOwner = await User.findById(listing.owner).select("isVerified").lean();
   const ownerVerified = Boolean(listingOwner?.isVerified);
   const pub = listing.toPublicJSON();
-  const visibleAttributes = Object.entries(pub.attributes || {}).filter(([, value]) => value !== "" && value != null && (!Array.isArray(value) || value.length > 0));
+  // Labels and order come from the category's listing form; anything stored
+  // before the forms existed still shows, under its own key.
+  const form = getListingForm(category?.slug);
+  const labelOf = Object.fromEntries(form.fields.map((f) => [f.key, f.label.replace(/\s*\(optional\)$/i, "")]));
+  const order = form.fields.map((f) => f.key);
+  const visibleAttributes = Object.entries(pub.attributes || {})
+    .filter(([, value]) => value !== "" && value != null && (!Array.isArray(value) || value.length > 0))
+    .sort(([a], [b]) => (order.indexOf(a) + 1 || 999) - (order.indexOf(b) + 1 || 999));
   const session = viewer;
   const isListingOwner = !!session && listing.owner.toString() === session.sub;
   const canMessageAsBuyer = !!session && !isListingOwner && [ROLES.BUYER, ...SELLER_ROLES].includes(session.role);
@@ -135,6 +148,21 @@ export default async function ListingDetail({ params }) {
   // The unlock's own id, so the panel can point at the contact sheet that
   // survives this listing going inactive.
   let initialUnlockId = null;
+
+  // Token packs for this kind of listing, and any credits the viewer has left.
+  const tokenGroup = tokenGroupFor(category?.slug, listing.transactionType);
+  const packOffers = packOffersFor(tokenGroup);
+  let activePackInfo = null;
+  if (session && canUnlock) {
+    const pack = await activePackFor(session.sub, tokenGroup);
+    if (pack) {
+      activePackInfo = {
+        remaining: pack.credits - pack.used,
+        expiresAt: pack.expiresAt.toISOString(),
+        groupLabel: TOKEN_GROUPS[tokenGroup]?.label,
+      };
+    }
+  }
 
   if (session) {
     const unlock = await TokenUnlock.findOne({ user: session.sub, listing: listing._id });
@@ -260,15 +288,30 @@ export default async function ListingDetail({ params }) {
 
             {visibleAttributes.length > 0 && (
               <section className="mt-6 rounded-xl border border-line bg-surface p-4">
-                <h2 className="font-display text-lg font-bold text-ink">Property details</h2>
+                <h2 className="font-display text-lg font-bold text-ink">{category?.slug === "real-estate" ? "Property details" : "Details"}</h2>
                 <dl className="mt-3 grid gap-x-5 gap-y-3 sm:grid-cols-2">
                   {visibleAttributes.map(([key, value]) => (
                     <div key={key}>
-                      <dt className="text-xs font-bold uppercase tracking-wide text-ink-faint">{ATTRIBUTE_LABELS[key] || key}</dt>
+                      <dt className="text-xs font-bold uppercase tracking-wide text-ink-faint">{labelOf[key] || key}</dt>
                       <dd className="mt-1 text-sm font-semibold text-ink">{Array.isArray(value) ? value.join(", ") : String(value)}</dd>
                     </div>
                   ))}
                 </dl>
+              </section>
+            )}
+
+            {pub.documents?.length > 0 && (
+              <section className="mt-6 rounded-xl border border-line bg-surface p-4">
+                <h2 className="font-display text-lg font-bold text-ink">Attachments</h2>
+                <ul className="mt-3 grid gap-2">
+                  {pub.documents.map((d) => (
+                    <li key={d.url}>
+                      <a href={d.url} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-11 items-center gap-2 text-sm font-bold text-brand hover:underline">
+                        <FileText className="h-4 w-4" /> {d.name}
+                      </a>
+                    </li>
+                  ))}
+                </ul>
               </section>
             )}
 
@@ -324,7 +367,7 @@ export default async function ListingDetail({ params }) {
               ) : (
                 <>
                   <p className="font-display text-base font-semibold text-ink">Direct owner contact</p>
-                  <p className="mt-0.5 text-sm text-ink-soft">A token fee reveals the owner&apos;s own contact details.</p>
+                  <p className="mt-0.5 text-sm text-ink-soft">A token pack reveals the owner&apos;s own contact details on this and similar listings.</p>
                   <div className="mt-4">
                     <UnlockPanel
                       listingId={listing._id.toString()}
@@ -332,7 +375,8 @@ export default async function ListingDetail({ params }) {
                       area={pub.location?.area}
                       initialRevealed={initialRevealed}
                       initialUnlockId={initialUnlockId}
-                      tokenFees={category?.tokenFee || null}
+                      offers={packOffers}
+                      activePack={activePackInfo}
                     />
                   </div>
                 </>

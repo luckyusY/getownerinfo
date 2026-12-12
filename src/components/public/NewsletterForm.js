@@ -22,7 +22,11 @@ export default function NewsletterForm() {
       if (!json.success) throw new Error(json.error || "Could not subscribe");
       setState("done");
       setEmail("");
-      setMessage("You are on the list.");
+      setMessage(
+        json.data?.emailed
+          ? "You're subscribed. We sent a confirmation to your inbox."
+          : "You're subscribed. We could not send the confirmation email just now."
+      );
     } catch (err) {
       setState("error");
       setMessage(err.message);

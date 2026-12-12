@@ -4,15 +4,17 @@ import Category from "@/models/Category";
 import PlatformSettings, { getSettings } from "@/models/PlatformSettings";
 import { DEFAULT_SETTINGS } from "@/data/catalog";
 import { evaluateModel } from "@/lib/eligibility";
-import { computeListingFee } from "@/lib/pricing";
+import { feeQuote, quantityBlocker, SUPPORTED_DURATIONS } from "@/lib/listingForm";
+import { feeTiersFor, getListingForm, RENT_COMMISSION_PLANS, saleCommissionFor } from "@/data/listingForms";
 import { ok, fail } from "@/lib/api";
 
 const schema = z.object({
   categorySlug: z.string(),
   transactionType: z.enum(["rent", "sale"]).default("sale"),
-  quantity: z.number().int().positive().default(1),
+  quantity: z.number().int().positive().max(1000).default(1),
   price: z.number().nonnegative().default(0),
-  months: z.number().int().refine((n) => [1, 2, 3, 6, 12].includes(n), "Choose a supported listing duration").default(1),
+  months: z.number().int().refine((n) => SUPPORTED_DURATIONS.includes(n), "Choose a supported listing duration").default(1),
+  feeTierIndex: z.number().int().min(0).max(10).optional(),
   modelChoice: z.enum(["A", "B"]).optional(),
 });
 
@@ -30,10 +32,13 @@ export async function POST(req) {
   }
 
   await connectDB();
-  const { categorySlug, transactionType, quantity, price, months } = parsed.data;
+  const { categorySlug, transactionType, quantity, price, months, feeTierIndex } = parsed.data;
 
   const category = await Category.findOne({ slug: categorySlug });
   if (!category) return fail("Unknown category", 404);
+
+  const quantityIssue = quantityBlocker({ quantity, transactionType }, category);
+  if (quantityIssue) return fail(quantityIssue, 422);
 
   const settings = await getSettings(PlatformSettings, DEFAULT_SETTINGS);
 
@@ -49,7 +54,7 @@ export async function POST(req) {
         ...eligibility,
         model: parsed.data.modelChoice,
         reason: parsed.data.modelChoice === "A"
-          ? "You selected the exclusive commission model."
+          ? "You selected the exclusive marketing fee model."
           : "You selected the paid listing model.",
       }
     : eligibility;
@@ -57,13 +62,12 @@ export async function POST(req) {
   // What a paid listing would cost at these inputs. Computed regardless of the
   // current choice, so the model-selection step can show both options side by
   // side rather than only the one already picked.
-  const paidFee = computeListingFee({
-    baseMonthlyFee: category.listingFeeMonthly,
-    months,
-    vatRate: settings.vatRate,
-    durationDiscounts: settings.durationDiscounts,
-  });
+  const paidFee = feeQuote(category, { transactionType, quantity, durationMonths: months, feeTierIndex }, settings);
   const fee = decision.model === "B" ? paidFee : null;
+
+  const form = getListingForm(category.slug);
+  const rentPlans = transactionType === "rent" && form.commission?.rentPlans;
+  const commissionPercent = rentPlans ? null : saleCommissionFor(category.slug) ?? category.commissionPercent;
 
   const forced = category.modelRule?.forcedModel || null;
   const comparison = {
@@ -72,14 +76,16 @@ export async function POST(req) {
     modelA: {
       available: eligibility.eligibleForA && forced !== "B",
       unavailableReason: eligibility.eligibleForA ? null : eligibility.reason,
-      commissionPercent: category.commissionPercent,
-      exclusivityMonths: months,
+      commissionPercent,
+      rentPlans: rentPlans ? RENT_COMMISSION_PLANS : null,
       listingFee: 0,
     },
     modelB: {
       available: forced !== "A",
       unavailableReason: forced === "A" ? "This category is always exclusive (Model A)." : null,
       fee: paidFee,
+      tiers: feeTiersFor(category.slug, transactionType),
+      tierMode: form.feeTierMode || "quantity",
       commissionPercent: 0,
     },
     // True when the seller actually has a decision to make.
@@ -98,6 +104,6 @@ export async function POST(req) {
     comparison,
     durationDiscounts: settings.durationDiscounts,
     tokenFee: category.tokenFee,
-    commissionPercent: category.commissionPercent,
+    commissionPercent,
   });
 }

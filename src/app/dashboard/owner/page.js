@@ -36,7 +36,7 @@ export default async function OwnerDashboard() {
     <div>
       <PageHeader eyebrow="Listings"
         title="Your listings"
-        subtitle="Create listings, track unlocks, report deals and settle commissions."
+        subtitle="Create listings, track unlocks, report deals and settle marketing fees."
         actions={
           <>
             <Link href="/dashboard/owner/messages" className="btn-outline"><MessageSquareText className="h-4 w-4" /> Messages</Link>
@@ -111,7 +111,7 @@ export default async function OwnerDashboard() {
         <div className="mt-4 flex items-center gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-800">
           <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-amber-100 text-xs font-bold">!</span>
           <span>
-            You owe <strong>{formatRwf(outstanding)}</strong> in commission/penalties. Settle it below.
+            You owe <strong>{formatRwf(outstanding)}</strong> in marketing fees and penalties. Settle it below.
             New exclusive (Model A) listings are blocked until it is cleared.
           </span>
         </div>
