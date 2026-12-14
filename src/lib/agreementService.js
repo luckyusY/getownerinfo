@@ -2,7 +2,8 @@
 // signed copy that goes back to the account that signed it (spec Part 22).
 
 import ListingAgreement from "@/models/ListingAgreement";
-import { AGREEMENT_VERSION, agreementTermsFor, RENT_COMMISSION_PLANS, saleCommissionFor } from "@/data/listingForms";
+import { AGREEMENT_VERSION, agreementTermsFor } from "@/data/listingForms";
+import { modelAFee } from "@/lib/pricingPolicy";
 import { audit } from "@/models/AuditLog";
 import { notify } from "@/lib/notify";
 import { formatRwf } from "@/lib/format";
@@ -39,7 +40,16 @@ export function agreementBlocker(agreement, { model }) {
  */
 export async function recordAgreement({ listing, user, agreement, category, session, request }) {
   const isModelA = listing.model === LISTING_MODELS.A;
-  const rentPlan = isModelA && listing.transactionType === "rent" ? listing.commissionPlan : null;
+  // Model A: the Marketing Fee estimate at the asking price, from the approved
+  // policy. The actual fee is set on the verified final value.
+  const estimate = isModelA
+    ? modelAFee({
+        categorySlug: category?.slug,
+        transactionType: listing.transactionType,
+        value: listing.price,
+        contractMonths: listing.contractMonths,
+      })
+    : null;
 
   const record = await ListingAgreement.create({
     listing: listing._id,
@@ -47,11 +57,11 @@ export async function recordAgreement({ listing, user, agreement, category, sess
     model: listing.model,
     version: AGREEMENT_VERSION,
     terms: agreementTermsFor(category?.slug, listing.model),
-    commissionPercent: isModelA && !rentPlan ? saleCommissionFor(category?.slug) ?? category?.commissionPercent ?? null : null,
+    commissionPercent: estimate ? estimate.effectiveRate : null,
     exclusivityMonths: null,
     exclusivityDays: isModelA ? listing.exclusivityDays ?? null : null,
     exclusivityStart: isModelA ? listing.exclusivityStart ?? null : null,
-    commissionPlan: rentPlan || null,
+    commissionPlan: null,
     listingFeeTotal: isModelA ? null : listing.listingFee?.total ?? null,
     signatoryName: agreement.signatoryName.trim(),
     signatoryRole: listing.ownerType || "owner",
@@ -66,10 +76,9 @@ export async function recordAgreement({ listing, user, agreement, category, sess
     ? [
         `Listing: ${listing.title}`,
         `Model: A — exclusive, marketing fee only`,
-        rentPlan
-          ? `Marketing Fee: ${RENT_COMMISSION_PLANS[rentPlan]?.label} — ${RENT_COMMISSION_PLANS[rentPlan]?.lines.join("; ")}`
-          : `Marketing Fee: ${((record.commissionPercent ?? 0) * 100).toFixed(1)}% of the final sale price`,
-        `Exclusivity period: ${record.exclusivityDays} days from ${record.exclusivityStart ? record.exclusivityStart.toDateString() : "approval"}`,
+        estimate
+          ? `Marketing Fee: about ${formatRwf(estimate.fee)} (${(estimate.effectiveRate * 100).toFixed(2)}%) on ${estimate.basis}, set on the final verified value`
+          : `Marketing Fee: graduated rate under the approved schedule, set on the final verified value`,
       ]
     : [
         `Listing: ${listing.title}`,

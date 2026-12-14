@@ -20,6 +20,10 @@ export async function POST(_req, { params }) {
     return fail("Forbidden", 403);
   }
   if (commission.status === "paid") return fail("Marketing Fee already paid", 409);
+  // Only a verified invoice is payable; a reported deal is not a charge yet.
+  if (!["invoiced", "overdue"].includes(commission.status)) {
+    return fail("This Marketing Fee is not payable yet: the deal is still being verified", 409);
+  }
 
   const init = await safeInitiate({
     amount: commission.total,

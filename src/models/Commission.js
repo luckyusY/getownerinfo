@@ -11,15 +11,26 @@ const CommissionSchema = new Schema(
     owner: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
     dealOutcome: { type: String, enum: ["sold", "rented"], required: true },
 
-    finalAmount: { type: Number, required: true }, // reported deal value (Rwf)
+    finalAmount: { type: Number, required: true }, // sale price, or monthly rent (Rwf)
+    contractMonths: { type: Number, default: null }, // rentals: full signed contract
+    effectiveRate: { type: Number, default: null },
+    pricingVersion: { type: String, default: null },
+    // Signed sale or rental documents, private (admin-only) like ownership proof.
+    proof: { type: [{ publicId: String, resourceType: String, _id: false }], default: [] },
+    verifiedBy: { type: Schema.Types.ObjectId, ref: "User", default: null },
+    verifiedAt: { type: Date, default: null },
+    adminNote: { type: String, default: "" },
     commissionPercent: { type: Number, required: true },
     total: { type: Number, required: true }, // commission due, VAT-inclusive
     vatPortion: { type: Number, default: 0 },
 
     status: {
       type: String,
-      enum: ["invoiced", "overdue", "paid", "waived"],
-      default: "invoiced",
+      // pending_verification: reported by the owner, not yet a charge.
+      // An administrator checks the final value and the signed contract
+      // before it becomes an invoice; unverified claims are never billed.
+      enum: ["pending_verification", "invoiced", "overdue", "paid", "waived", "rejected"],
+      default: "pending_verification",
       index: true,
     },
     dueDate: { type: Date },

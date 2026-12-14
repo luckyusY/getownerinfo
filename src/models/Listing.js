@@ -96,6 +96,16 @@ const ListingSchema = new Schema(
     modelReason: String,
 
     durationMonths: { type: Number, default: 1 },
+    // How the listing is offered: single | whole_building | multiple_units | reseller.
+    structure: { type: String, default: "single" },
+    // Model A rentals: expected contract length, for the Marketing Fee estimate.
+    contractMonths: { type: Number, default: undefined },
+    // The approved pricing policy this listing was priced under, kept so a
+    // later policy change never re-prices a paid or signed listing.
+    pricingVersion: { type: String, default: undefined },
+    pricingSchedule: { type: String, default: undefined },
+    // Model B above the automatic limits: the custom quote it is waiting on.
+    quoteRequest: { type: Schema.Types.ObjectId, ref: "QuoteRequest", default: null },
     // Model B: the posting-fee option chosen on the form (where it is a choice).
     feeTierIndex: { type: Number, default: undefined },
     // Model A: exclusivity period granted to getownerinfo, and when it starts.
@@ -127,10 +137,16 @@ const ListingSchema = new Schema(
       months: Number,
       baseMonthlyFee: Number,
       tierLabel: String,
+      priceComponent: Number,
+      quantityComponent: Number,
+      schedule: String,
+      pricingVersion: String,
+      // Set when the amount is an administrator-approved custom quote.
+      quoteRequest: { type: Schema.Types.ObjectId, ref: "QuoteRequest" },
     },
     paymentStatus: {
       type: String,
-      enum: ["not_required", "pending", "paid"],
+      enum: ["not_required", "pending", "paid", "quote_requested", "quote_approved"],
       default: "not_required",
     },
 
@@ -234,6 +250,10 @@ ListingSchema.methods.toFullJSON = function ({ includeProof = false } = {}) {
     ownerType: this.ownerType,
     representative: this.representative,
     durationMonths: this.durationMonths,
+    structure: this.structure,
+    contractMonths: this.contractMonths,
+    pricingVersion: this.pricingVersion,
+    quoteRequest: this.quoteRequest?.toString?.() || null,
     feeTierIndex: this.feeTierIndex,
     exclusivityDays: this.exclusivityDays,
     exclusivityStart: this.exclusivityStart,

@@ -44,7 +44,7 @@ export function missingFields(l, categorySlug, { subcategory, model } = {}) {
   const subcategorySlug = subcategory?.slug;
   if (!subcategory && !l.subcategory && !l.subcategoryId) missing.push(form.subcategoryLabel || "Subcategory");
   if (subcategory?.custom && !l.itemType?.trim()) missing.push("Describe the subcategory");
-  if (!(l.price > 0)) missing.push("Price");
+  if (!(l.price > 0) && !form.priceOptional) missing.push(form.priceRequiredLabel || "Price");
   if (!isValidRwandaLocation(l.location || {})) missing.push("Province / district / sector");
   for (const field of form.fields) {
     if (!field.required || !fieldVisible(field, { attributes, transactionType: l.transactionType, subcategorySlug })) continue;
@@ -76,9 +76,6 @@ export function missingFields(l, categorySlug, { subcategory, model } = {}) {
   if (model === "A") {
     if (!validExclusivityDays(l.exclusivityDays)) missing.push("Exclusivity period");
     if (!l.exclusivityStart) missing.push("Exclusivity start date");
-    if (l.transactionType === "rent" && form.commission?.rentPlans && !l.commissionPlan) {
-      missing.push("Rent marketing fee option");
-    }
   }
   return missing;
 }

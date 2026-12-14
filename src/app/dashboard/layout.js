@@ -8,6 +8,7 @@ import SeekerRequest from "@/models/SeekerRequest";
 import Conversation from "@/models/Conversation";
 import Notification from "@/models/Notification";
 import Commission from "@/models/Commission";
+import QuoteRequest from "@/models/QuoteRequest";
 import Report from "@/models/Report";
 import { getSession } from "@/lib/auth";
 import { ROLES, LISTING_STATUS } from "@/lib/constants";
@@ -46,11 +47,13 @@ async function loadCounts(session) {
   // so there is no reason to make every other account pay for the queries.
   let adminCounts = {};
   if (isAdmin) {
-    const [pendingKyc, openReports] = await Promise.all([
+    const [pendingKyc, openReports, pendingQuotes, dealsToVerify] = await Promise.all([
       User.countDocuments({ "kyc.status": "pending" }),
       Report.countDocuments({ status: "open" }),
+      QuoteRequest.countDocuments({ status: "pending" }),
+      Commission.countDocuments({ status: "pending_verification" }),
     ]);
-    adminCounts = { pendingKyc, openReports };
+    adminCounts = { pendingKyc, openReports, pendingQuotes, dealsToVerify };
   }
 
   return {

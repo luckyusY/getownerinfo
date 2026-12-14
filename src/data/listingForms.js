@@ -435,7 +435,9 @@ export const LISTING_FORMS = {
     ],
     titleLabel: "Job title",
     descriptionHint: "Focus only on the role, requirements and responsibilities — no business name, introduction or application method.",
-    price: { sale: "Salary per month / contract (Rwf)" },
+    // Jobs are priced by positions only; the salary is information for applicants.
+    priceOptional: true,
+    price: { sale: "Salary per month / contract (Rwf, optional)" },
     quantity: { label: "Number of positions", hint: "1 position, 2–5, or 6–30 positions." },
     media: {
       maxImages: 5,

@@ -9,20 +9,16 @@ import { z } from "zod";
 import Category from "@/models/Category";
 import Subcategory from "@/models/Subcategory";
 import User from "@/models/User";
-import { evaluateModel } from "./eligibility.js";
-import { computeListingFee } from "./pricing.js";
+import { modelAEligibility, modelBFee, PRICING_VERSION, scheduleKeyFor, STRUCTURES } from "./pricingPolicy.js";
 import { LISTING_MODELS } from "./constants.js";
 import { emailConfigured, smsConfigured } from "./notify.js";
 import {
   DESCRIPTION_MAX_WORDS,
   MAX_EXCLUSIVITY_DAYS,
-  RENT_COMMISSION_PLANS,
   fieldVisible,
   getListingForm,
   isEmail,
   isIntlPhone,
-  maxUnitsFor,
-  pickFeeTier,
   wordCount,
 } from "@/data/listingForms";
 import { isValidRwandaLocation, missingFields, validExclusivityDays } from "./listingRules.js";
@@ -151,15 +147,21 @@ export const listingInputSchema = z.object({
   representative: z
     .object({ name: z.string().trim().max(120).optional(), phone: phoneField, email: emailField, relationship: z.string().optional() })
     .optional(),
-  quantity: z.number().int().positive().max(1000).default(1),
-  price: z.number().nonnegative(),
+  quantity: z.number().int().positive().max(10_000).default(1),
+  // Asking price, or the monthly rent for rentals. Jobs are priced by
+  // positions only, so their salary may be left out.
+  price: z.number().nonnegative().default(0),
+  // How the listing is offered; only a single asset (or a whole building
+  // marketed as one) can take Model A.
+  structure: z.enum(Object.keys(STRUCTURES)).default("single"),
+  // Model A rentals: the expected contract length, for the fee estimate.
+  contractMonths: z.number().int().min(1).max(120).optional(),
   durationMonths: z
     .number()
     .int()
     .refine((n) => SUPPORTED_DURATIONS.includes(n), "Choose a supported listing duration")
     .default(1),
-  // Model B: which posting-fee option the owner picked ("Others" only; every
-  // other form derives it from the quantity).
+  // Accepted from drafts saved under the earlier tiered pricing; ignored.
   feeTierIndex: z.number().int().min(0).max(10).optional(),
   // Model A: exclusivity period ("GetOwnerInfo rights") and its start date.
   exclusivityDays: z.number().int().min(1).max(MAX_EXCLUSIVITY_DAYS).optional(),
@@ -168,8 +170,8 @@ export const listingInputSchema = z.object({
     .regex(/^\d{4}-\d{2}-\d{2}$/, "Choose a start date")
     .optional()
     .or(z.literal("").transform(() => undefined)),
-  // Model A real-estate rentals: one-time or ongoing commission.
-  commissionPlan: z.enum(Object.keys(RENT_COMMISSION_PLANS)).optional().or(z.literal("").transform(() => undefined)),
+  // Accepted from drafts saved under the earlier rent plans; ignored.
+  commissionPlan: z.string().optional(),
   modelChoice: z.enum(["A", "B"]).optional(),
   location: z
     .object({
@@ -269,80 +271,75 @@ export function completionPercent(listing, categorySlug, opts = {}) {
 }
 
 /**
- * Quantity a posting fee can cover. Above the last tier there is no price on
- * the form, so the listing cannot be priced automatically.
- * @returns {string|null}
- */
-export function quantityBlocker(data, category) {
-  const max = maxUnitsFor(category.slug, data.transactionType);
-  if (data.quantity > max) {
-    return `One ${getListingForm(category.slug).name} posting covers at most ${max}. Split the listing, or contact getownerinfo for a larger package.`;
-  }
-  return null;
-}
-
-/**
- * Resolve the model for a listing, honouring the owner's choice only where the
- * listing actually qualifies. Never trusts the client's model.
+ * Resolve the model for a listing from the approved pricing policy, honouring
+ * the owner's choice only where the listing actually qualifies. Never trusts
+ * the client's model, and never turns a Model A listing into a paid Model B
+ * one without the owner choosing B explicitly.
  *
  * @returns {{ decision: object }|{ error: string }}
  */
 export function resolveModel(data, category) {
-  const eligibility = evaluateModel(category.modelRule, {
+  const eligibility = modelAEligibility({
+    categorySlug: category.slug,
     transactionType: data.transactionType,
-    quantity: data.quantity,
     price: data.price,
+    quantity: data.quantity,
+    structure: data.structure,
   });
 
-  const forced = category.modelRule?.forcedModel;
-  if (forced && data.modelChoice && data.modelChoice !== forced) {
-    return { error: `This category only supports Model ${forced}` };
+  if (data.modelChoice === LISTING_MODELS.A && !eligibility.eligible) {
+    return { error: `This listing does not qualify for Model A. ${eligibility.reason}` };
   }
-  if (data.submit && eligibility.eligibleForA && !forced && !data.modelChoice) {
+  if (data.submit && eligibility.eligible && !data.modelChoice) {
     return { error: "Choose Model A or Model B before submitting" };
   }
-  if (data.modelChoice === LISTING_MODELS.A && !eligibility.eligibleForA) {
-    return { error: "This listing does not qualify for Model A" };
-  }
 
+  const model = eligibility.eligible && data.modelChoice ? data.modelChoice : eligibility.eligible ? LISTING_MODELS.A : LISTING_MODELS.B;
   return {
-    decision: data.modelChoice ? { ...eligibility, model: data.modelChoice } : eligibility,
+    decision: {
+      model,
+      eligibleForA: eligibility.eligible,
+      reason: eligibility.reason,
+    },
   };
 }
 
-/**
- * What a Model B posting would cost: the form's monthly tier for this
- * quantity (or the owner's chosen tier), times the duration, less the
- * duration discount. VAT-inclusive.
- */
-export function feeQuote(category, data, settings) {
-  const tier = pickFeeTier(category.slug, {
+/** Model B advertising fee from the approved policy (may be a custom-quote case). */
+export function feeQuote(category, data) {
+  return modelBFee({
+    categorySlug: category.slug,
     transactionType: data.transactionType,
+    price: data.price,
     quantity: data.quantity,
-    tierIndex: data.feeTierIndex,
-  });
-  // Categories with no form tiers keep their stored flat monthly rate.
-  const monthly = tier?.monthly ?? category.listingFeeMonthly ?? 0;
-  const fee = computeListingFee({
-    baseMonthlyFee: monthly,
     months: data.durationMonths,
-    vatRate: settings.vatRate,
-    durationDiscounts: settings.durationDiscounts,
   });
-  return { ...fee, tierIndex: tier?.index ?? null, tierLabel: tier?.label ?? null };
 }
 
-/** Model B listing-fee snapshot, or null for Model A. */
-export function listingFeeFor(decision, category, data, settings) {
+/**
+ * Why a Model B listing cannot be priced automatically, or null.
+ * More than 20 units/positions, or a price above the upper reference.
+ */
+export function quoteReasonFor(decision, category, data) {
   if (decision.model !== LISTING_MODELS.B) return null;
-  const fee = feeQuote(category, data, settings);
+  const fee = feeQuote(category, data);
+  return fee.quote ? fee.quoteReason : null;
+}
+
+/** Model B listing-fee snapshot (with its calculation), or null for Model A or a quote. */
+export function listingFeeFor(decision, category, data) {
+  if (decision.model !== LISTING_MODELS.B) return null;
+  const fee = feeQuote(category, data);
+  if (!fee.ok) return null;
   return {
     total: fee.total,
     vatPortion: fee.vatPortion,
     discountRate: fee.discountRate,
     months: fee.months,
-    baseMonthlyFee: fee.baseMonthlyFee,
-    tierLabel: fee.tierLabel,
+    baseMonthlyFee: fee.monthly,
+    priceComponent: fee.priceComponent,
+    quantityComponent: fee.quantityComponent,
+    schedule: fee.schedule,
+    pricingVersion: fee.pricingVersion,
   };
 }
 
@@ -385,10 +382,12 @@ export function listingFieldsFrom(data, { category, subcategory, decision, setti
     eligibleForA: decision.eligibleForA,
     modelReason: decision.reason,
     durationMonths: data.durationMonths,
-    feeTierIndex: data.feeTierIndex,
+    structure: data.structure,
+    contractMonths: isA && data.transactionType === "rent" ? data.contractMonths : undefined,
+    pricingVersion: PRICING_VERSION,
+    pricingSchedule: scheduleKeyFor(category.slug, data.transactionType),
     exclusivityDays: isA ? data.exclusivityDays : undefined,
     exclusivityStart: isA && data.exclusivityStart ? new Date(`${data.exclusivityStart}T00:00:00Z`) : undefined,
-    commissionPlan: isA && data.transactionType === "rent" ? data.commissionPlan : undefined,
     expiresAt: listingExpiry(decision, data),
     title: data.title,
     description: data.description,
@@ -396,7 +395,7 @@ export function listingFieldsFrom(data, { category, subcategory, decision, setti
     images: data.images,
     documents: data.documents,
     ownershipProof: data.ownershipProof,
-    listingFee: listingFeeFor(decision, category, data, settings),
+    listingFee: listingFeeFor(decision, category, data),
   };
 }
 

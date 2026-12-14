@@ -6,6 +6,10 @@ import { useToast } from "@/components/ui/Toast";
 import { StatusBadge } from "@/components/ui/Badge";
 import { SectionHeading, Table, Tr, Td } from "@/components/ui/Dashboard";
 import EmptyState from "@/components/ui/EmptyState";
+import { fileToUploadDataUrl } from "@/lib/uploadFile";
+
+// Only a verified Marketing Fee is a bill; a reported deal is checked first.
+const PAYABLE_FEE = ["invoiced", "overdue"];
 import { AlertTriangle, Banknote, Eye, FileText, MessageSquareText, Pencil, Plus, ShieldCheck, Trash2 } from "lucide-react";
 
 const REPORTABLE = ["active", "under_negotiation"];
@@ -30,6 +34,9 @@ export default function OwnerManage({ status = null, showListings = true, showFi
   const [outcome, setOutcome] = useState("sold");
   const [finalAmount, setFinalAmount] = useState("");
   const [contractMonths, setContractMonths] = useState("12");
+  // Signed sale / rental documents for a Model A deal report (private uploads).
+  const [dealProof, setDealProof] = useState([]);
+  const [uploadingProof, setUploadingProof] = useState(false);
   const [busy, setBusy] = useState(false);
 
   async function load() {
@@ -52,6 +59,7 @@ export default function OwnerManage({ status = null, showListings = true, showFi
       const body = { outcome };
       if (outcome !== "not_concluded") body.finalAmount = Number(finalAmount);
       if (outcome === "rented" && contractMonths) body.contractMonths = Number(contractMonths);
+      if (dealProof.length) body.proof = dealProof;
       const res = await fetch(`/api/listings/${id}/outcome`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -59,9 +67,56 @@ export default function OwnerManage({ status = null, showListings = true, showFi
       });
       const j = await res.json();
       if (!j.success) throw new Error(j.error);
-      toast("Deal outcome recorded", { type: "success" });
+      toast(j.data?.commission ? "Deal reported — we will verify it before the Marketing Fee is invoiced" : "Deal outcome recorded", { type: "success" });
       setReportFor(null);
       setFinalAmount("");
+      setDealProof([]);
+      await load();
+    } catch (err) {
+      toast(err.message, { type: "error" });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function uploadDealProof(e) {
+    const files = Array.from(e.target.files || []);
+    e.target.value = "";
+    if (!files.length) return;
+    setUploadingProof(true);
+    try {
+      const added = [];
+      for (const file of files) {
+        const res = await fetch("/api/upload", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ file: await fileToUploadDataUrl(file), kind: "proof" }),
+        });
+        const j = await res.json().catch(() => null);
+        if (!j?.success) throw new Error(j?.error || "Upload failed");
+        added.push({ publicId: j.data.publicId, resourceType: j.data.resourceType || "image" });
+      }
+      setDealProof((p) => [...p, ...added].slice(0, 5));
+    } catch (err) {
+      toast(err.message, { type: "error" });
+    } finally {
+      setUploadingProof(false);
+    }
+  }
+
+  // Pay an administrator-approved custom quote through AfriPay. The server
+  // takes the amount from the approved quote, not from this page.
+  async function payQuote(listing) {
+    setBusy(true);
+    try {
+      const res = await fetch(`/api/listings/${listing.id}/pay-quote`, { method: "POST" });
+      const j = await res.json();
+      if (!j.success) throw new Error(j.error);
+      if (j.data?.redirectUrl) {
+        window.location.assign(j.data.redirectUrl);
+        return;
+      }
+      toast(j.data?.paid ? "Quote paid — your listing is now in review" : "Payment started", { type: "success" });
       await load();
     } catch (err) {
       toast(err.message, { type: "error" });
@@ -176,10 +231,13 @@ export default function OwnerManage({ status = null, showListings = true, showFi
                 >
                   <FileText className="h-3.5 w-3.5" /> Invoice
                 </a>
-                {c.status !== "paid" && (
+                {PAYABLE_FEE.includes(c.status) && (
                   <button className="btn-primary mt-2 w-full" disabled={busy} onClick={() => payCommission(c.id)}>
                     Pay
                   </button>
+                )}
+                {c.status === "pending_verification" && (
+                  <p className="mt-2 text-xs font-semibold text-ink-soft">Estimate — we verify the final value before invoicing.</p>
                 )}
               </li>
             ))}
@@ -201,7 +259,13 @@ export default function OwnerManage({ status = null, showListings = true, showFi
                       <FileText className="h-3.5 w-3.5" /> Invoice
                     </a>
                   </Td>
-                  <Td>{c.status !== "paid" && <button className="btn-primary" disabled={busy} onClick={() => payCommission(c.id)}>Pay</button>}</Td>
+                  <Td>
+                    {PAYABLE_FEE.includes(c.status) ? (
+                      <button className="btn-primary" disabled={busy} onClick={() => payCommission(c.id)}>Pay</button>
+                    ) : c.status === "pending_verification" ? (
+                      <span className="text-xs font-semibold text-ink-soft">Being verified</span>
+                    ) : null}
+                  </Td>
                 </Tr>
               ))}
             </Table>
@@ -245,7 +309,15 @@ export default function OwnerManage({ status = null, showListings = true, showFi
                     {l.status === "rejected" && l.rejectionReason && (
                       <p className="mt-2 text-xs font-semibold text-red-700">Rejected: {l.rejectionReason}</p>
                     )}
-                    {l.status === "draft" && (
+                    {l.status === "draft" && l.paymentStatus === "quote_requested" && (
+                      <p className="mt-2 text-xs font-semibold text-amber-800">Custom quote requested — our team will send you a price. Nothing is charged until you accept it.</p>
+                    )}
+                    {l.status === "draft" && l.paymentStatus === "quote_approved" && (
+                      <p className="mt-2 text-xs font-semibold text-emerald-800">
+                        Your custom quote is ready: {formatRwf(l.listingFee?.total)} (VAT included). Pay it to send the listing for review.
+                      </p>
+                    )}
+                    {l.status === "draft" && !["quote_requested", "quote_approved"].includes(l.paymentStatus) && (
                       <p className="mt-2 text-xs font-semibold text-ink-soft">Draft — not visible to buyers until you submit it.</p>
                     )}
                     {l.reviewFlag && (
@@ -255,6 +327,11 @@ export default function OwnerManage({ status = null, showListings = true, showFi
                     )}
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
+                    {l.status === "draft" && l.paymentStatus === "quote_approved" && (
+                      <button className="btn-primary" disabled={busy} onClick={() => payQuote(l)}>
+                        <Banknote className="h-4 w-4" /> Pay quote {formatRwf(l.listingFee?.total)}
+                      </button>
+                    )}
                     {EDITABLE.includes(l.status) && (
                       <>
                         <a className="btn-primary" href={`/dashboard/owner/listings/new?draft=${l.id}`}>
@@ -311,7 +388,20 @@ export default function OwnerManage({ status = null, showListings = true, showFi
                       </button>
                     </div>
                     {l.model === "A" && outcome !== "not_concluded" && (
-                      <p className="text-xs text-ink-soft sm:col-span-3">A marketing fee invoice will be generated automatically for this Model A deal.</p>
+                      <>
+                        <label className="file-upload-box sm:col-span-3">
+                          <input type="file" accept="image/*,application/pdf" multiple className="sr-only" onChange={uploadDealProof} />
+                          <FileText className="h-5 w-5 text-brand" />
+                          <span>
+                            <span className="block font-bold text-ink">Signed {outcome === "rented" ? "rental contract" : "sale agreement"}</span>
+                            <span className="block text-xs text-ink-faint">{uploadingProof ? "Uploading…" : "Private — seen only by our verification team"}</span>
+                          </span>
+                          <span className="ml-auto rounded-full bg-brand-50 px-2.5 py-1 text-xs font-bold text-brand">{dealProof.length}</span>
+                        </label>
+                        <p className="text-xs text-ink-soft sm:col-span-3">
+                          We verify the final {outcome === "rented" ? "rent and the full signed contract" : "sale price"} first. The Marketing Fee is then calculated on the verified value and invoiced to you.
+                        </p>
+                      </>
                     )}
                   </div>
                 )}

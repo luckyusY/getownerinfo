@@ -1,5 +1,5 @@
 import {
-  BarChart3, BellRing, FileWarning, Gavel, History, ListChecks, ShieldCheck, Users, UserCog,
+  BarChart3, BellRing, Calculator, FileWarning, Gavel, Handshake, History, ListChecks, ShieldCheck, Users, UserCog,
 } from "lucide-react";
 
 /**
@@ -37,6 +37,20 @@ export const ADMIN_SECTIONS = [
     description: "Approve or reject listings waiting for review.",
     icon: ListChecks,
     countKey: "pending",
+  },
+  {
+    slug: "quotes",
+    label: "Custom quotes",
+    description: "Price listings above the published limits (over 20 units or above the top price).",
+    icon: Calculator,
+    countKey: "pendingQuotes",
+  },
+  {
+    slug: "deals",
+    label: "Deals to verify",
+    description: "Check reported Model A deals before the Marketing Fee is invoiced.",
+    icon: Handshake,
+    countKey: "dealsToVerify",
   },
   {
     slug: "assignments",

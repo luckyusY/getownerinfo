@@ -13,13 +13,15 @@ import {
   listingInputSchema,
   resolveModel,
   listingFieldsFrom,
-  quantityBlocker,
+  quoteReasonFor,
+  feeQuote,
   submitBlocker,
   resolveCatalogChain,
   modelABlockedByDebt,
   contactVerificationBlocker,
 } from "@/lib/listingForm";
 import { startListingFeeCheckout } from "@/lib/listingCheckout";
+import { requestQuote } from "@/lib/quoteService";
 import { agreementBlocker, recordAgreement } from "@/lib/agreementService";
 import { findDuplicateListing } from "@/lib/fraudService";
 import User from "@/models/User";
@@ -48,9 +50,6 @@ export async function POST(req) {
   if (chain.error) return fail(chain.error, chain.status);
   const { category, subcategory } = chain;
 
-  const quantityIssue = quantityBlocker(data, category);
-  if (quantityIssue) return fail(quantityIssue, 422);
-
   const settings = await getSettings(PlatformSettings, DEFAULT_SETTINGS);
 
   // Determine model server-side (never trust the client).
@@ -63,6 +62,14 @@ export async function POST(req) {
     if (contactBlocker) return fail(contactBlocker, 403);
     const blocker = submitBlocker(data, category, { subcategory, model: decision.model });
     if (blocker) return fail(blocker, 422);
+  }
+
+  // Model B above the automatic limits goes to a custom quote, never to an
+  // invented amount. Anything else that cannot be priced is an input error.
+  const quoteReason = quoteReasonFor(decision, category, data);
+  if (data.submit && decision.model === LISTING_MODELS.B && !quoteReason) {
+    const fee = feeQuote(category, data);
+    if (!fee.ok) return fail(fee.error || "This listing could not be priced", 422);
   }
 
   const debtBlocker = await modelABlockedByDebt(decision, guard.session.sub);
@@ -96,7 +103,11 @@ export async function POST(req) {
   const listingFee = fields.listingFee;
   // Model B requires payment before activation.
   const paymentStatus =
-    decision.model === LISTING_MODELS.B && data.submit ? PAYMENT_STATUS.PENDING : "not_required";
+    decision.model === LISTING_MODELS.B && data.submit
+      ? quoteReason
+        ? "quote_requested"
+        : PAYMENT_STATUS.PENDING
+      : "not_required";
 
   // A paid-listing submission must not enter moderation until the listing fee
   // settles. The checkout handler below advances it after provider confirmation.
@@ -122,6 +133,11 @@ export async function POST(req) {
       session: guard.session,
       request: req,
     });
+  }
+
+  if (data.submit && quoteReason) {
+    await requestQuote({ listing, category, data, reason: quoteReason, actor: guard.session });
+    return ok({ quoteRequested: true, reason: quoteReason, listingId: listing._id.toString() }, 201);
   }
 
   if (data.submit && decision.model === LISTING_MODELS.B) {

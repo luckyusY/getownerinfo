@@ -11,7 +11,8 @@ import {
   listingInputSchema,
   resolveModel,
   listingFieldsFrom,
-  quantityBlocker,
+  quoteReasonFor,
+  feeQuote,
   submitBlocker,
 
   resolveCatalogChain,
@@ -19,6 +20,7 @@ import {
   contactVerificationBlocker,
 } from "@/lib/listingForm";
 import { startListingFeeCheckout } from "@/lib/listingCheckout";
+import { requestQuote } from "@/lib/quoteService";
 import { agreementBlocker, recordAgreement } from "@/lib/agreementService";
 import User from "@/models/User";
 
@@ -127,9 +129,6 @@ export async function PATCH(req, { params }) {
   if (chain.error) return fail(chain.error, chain.status);
   const { category, subcategory } = chain;
 
-  const quantityIssue = quantityBlocker(data, category);
-  if (quantityIssue) return fail(quantityIssue, 422);
-
   const settings = await getSettings(PlatformSettings, DEFAULT_SETTINGS);
 
   const resolved = resolveModel(data, category);
@@ -142,6 +141,25 @@ export async function PATCH(req, { params }) {
     const blocker = submitBlocker(data, category, { subcategory, model: decision.model });
     if (blocker) return fail(blocker, 422);
   }
+
+  // Model B above the automatic limits goes to a custom quote, never to an
+  // invented amount. Anything else that cannot be priced is an input error.
+  const quoteReason = quoteReasonFor(decision, category, data);
+  if (data.submit && decision.model === LISTING_MODELS.B && !quoteReason) {
+    const fee = feeQuote(category, data);
+    if (!fee.ok) return fail(fee.error || "This listing could not be priced", 422);
+  }
+
+  // A quote stays attached only while the priced inputs are unchanged.
+  const pricedInputsChanged =
+    listing.price !== data.price ||
+    listing.quantity !== data.quantity ||
+    listing.durationMonths !== data.durationMonths ||
+    listing.transactionType !== data.transactionType ||
+    listing.category?.toString() !== category._id.toString();
+  const keepQuoteState =
+    ["quote_requested", "quote_approved"].includes(listing.paymentStatus) && !pricedInputsChanged;
+  const previousPaymentStatus = listing.paymentStatus;
 
   // Debt only blocks opening a NEW exclusive listing, so it applies when this
   // edit is what turns the draft into a Model A submission.
@@ -160,7 +178,8 @@ export async function PATCH(req, { params }) {
     // Still a draft: keep it out of moderation and clear any stale rejection.
     listing.status = LISTING_STATUS.DRAFT;
     listing.rejectionReason = undefined;
-    listing.paymentStatus = "not_required";
+    listing.paymentStatus = keepQuoteState ? previousPaymentStatus : "not_required";
+    if (!keepQuoteState) listing.quoteRequest = null;
     await listing.save();
 
     await audit({
@@ -189,8 +208,13 @@ export async function PATCH(req, { params }) {
 
   if (decision.model === LISTING_MODELS.A) {
     listing.paymentStatus = "not_required";
+    listing.quoteRequest = null;
     listing.status = LISTING_STATUS.PENDING_APPROVAL;
     await listing.save();
+  } else if (quoteReason) {
+    listing.status = LISTING_STATUS.DRAFT;
+    await requestQuote({ listing, category, data, reason: quoteReason, actor: guard.session });
+    return ok({ quoteRequested: true, reason: quoteReason, listingId: listing._id.toString() });
   } else {
     // Model B: the fee must settle before the listing reaches moderation.
     listing.paymentStatus = PAYMENT_STATUS.PENDING;

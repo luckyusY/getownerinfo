@@ -4,6 +4,7 @@ import SeekerRequest, { SEEKER_STATUS } from "@/models/SeekerRequest";
 import SeekerUnlock from "@/models/SeekerUnlock";
 import Commission from "@/models/Commission";
 import Penalty from "@/models/Penalty";
+import QuoteRequest, { QUOTE_STATUS } from "@/models/QuoteRequest";
 import User from "@/models/User";
 import { audit } from "@/models/AuditLog";
 import { dispatch } from "@/lib/notificationService";
@@ -57,6 +58,13 @@ export async function settleNonUnlockPayment(payment) {
     const listing = await Listing.findOne({ _id: listingId, owner: settledPayment.user });
     if (!listing) return { settled: true, targetMissing: true };
     listing.paymentStatus = PAYMENT_STATUS.PAID;
+    // A paid custom quote is closed with its payment.
+    if (listing.listingFee?.quoteRequest) {
+      await QuoteRequest.updateOne(
+        { _id: listing.listingFee.quoteRequest, status: { $ne: QUOTE_STATUS.PAID } },
+        { $set: { status: QUOTE_STATUS.PAID, payment: settledPayment._id } }
+      );
+    }
     const enteredReview = listing.status === LISTING_STATUS.DRAFT;
     if (enteredReview) listing.status = LISTING_STATUS.PENDING_APPROVAL;
     await listing.save();

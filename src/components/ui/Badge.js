@@ -23,6 +23,12 @@ const STATUS_TONE = {
   invoiced: "warning",
   waived: "neutral",
   pending: "warning",
+  pending_verification: "warning",
+  overdue: "danger",
+  approved: "info",
+  declined: "danger",
+  quote_requested: "warning",
+  quote_approved: "info",
 };
 
 export default function Badge({ tone = "neutral", children, dot = false, className = "" }) {

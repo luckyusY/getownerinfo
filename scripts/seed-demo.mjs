@@ -15,9 +15,8 @@
 
 import mongoose from "mongoose";
 import bcrypt from "bcryptjs";
-import { evaluateModel } from "../src/lib/eligibility.js";
-import { computeListingFee, computeCommission } from "../src/lib/pricing.js";
-import { pickFeeTier } from "../src/data/listingForms.js";
+import { computeCommission } from "../src/lib/pricing.js";
+import { modelAEligibility, modelBFee, PRICING_VERSION } from "../src/lib/pricingPolicy.js";
 
 const uri = process.env.MONGODB_URI;
 if (!uri) {
@@ -241,18 +240,16 @@ async function main() {
       throw new Error(`Item type "${d.item}" is not valid for ${d.cat}/${d.sub}`);
     }
 
-    const decision = evaluateModel(cat.modelRule, { transactionType: d.txn, quantity: d.qty, price: d.price });
+    // Same approved policy the app prices by.
+    const eligibility = modelAEligibility({ categorySlug: d.cat, transactionType: d.txn, price: d.price, quantity: d.qty });
+    const decision = { model: eligibility.eligible ? "A" : "B", eligibleForA: eligibility.eligible, reason: eligibility.reason };
     const months = d.months || 1;
     let listingFee = null;
     if (decision.model === "B") {
-      const tier = pickFeeTier(d.cat, { transactionType: d.txn, quantity: d.qty });
-      const f = computeListingFee({
-        baseMonthlyFee: tier?.monthly ?? cat.listingFeeMonthly,
-        months,
-        vatRate: settings.vatRate,
-        durationDiscounts: settings.durationDiscounts,
-      });
-      listingFee = { total: f.total, vatPortion: f.vatPortion, discountRate: f.discountRate, months, baseMonthlyFee: f.baseMonthlyFee, tierLabel: tier?.label };
+      const f = modelBFee({ categorySlug: d.cat, transactionType: d.txn, price: d.price, quantity: d.qty, months });
+      if (f.ok) {
+        listingFee = { total: f.total, vatPortion: f.vatPortion, discountRate: f.discountRate, months, baseMonthlyFee: f.monthly, priceComponent: f.priceComponent, quantityComponent: f.quantityComponent, schedule: f.schedule, pricingVersion: PRICING_VERSION };
+      }
     }
 
     const isDraft = d.status === "draft";

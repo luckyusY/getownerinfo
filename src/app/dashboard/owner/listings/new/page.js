@@ -47,12 +47,12 @@ import {
   fieldVisible,
   getListingForm,
   subcategoryAllowed,
-  maxUnitsFor,
   priceInWords,
   wordCount,
 } from "@/data/listingForms";
 import { isValidRwandaLocation, missingFields, validExclusivityDays } from "@/lib/listingRules";
 import ModelSelection from "@/components/listing/ModelSelection";
+import { scheduleFor, STRUCTURES, structuresFor } from "@/lib/pricingPolicy";
 
 // The forms' order: category → filters & location → details & media →
 // info after token payment → admin-only verification → model & fee →
@@ -80,14 +80,18 @@ const EMPTY_FORM = {
   transactionType: "sale",
   ownerType: "owner",
   representative: { name: "", phone: "", email: "", relationship: "" },
-  quantity: 1,
-  price: 0,
+  // Money and count inputs start blank, as the approved forms ask.
+  quantity: "",
+  price: "",
+  structure: "single",
+  contractMonths: "",
   durationMonths: 1,
-  feeTierIndex: null,
+  // Set when an edit took the listing out of Model A: the owner must then
+  // choose Model B explicitly — a free listing never turns paid silently.
+  modelLost: false,
   exclusivityDays: "",
   exclusivityCustom: false,
   exclusivityStart: today(),
-  commissionPlan: "",
   modelChoice: "",
   location: { country: "Rwanda", province: "", district: "", sector: "", area: "", famousPlace: "", upi: "", street: "", houseNumber: "", mapsLink: "" },
   contact: {},
@@ -113,14 +117,14 @@ function hydrateForm(listing) {
     transactionType: listing.transactionType || "sale",
     ownerType: listing.ownerType || "owner",
     representative: { ...EMPTY_FORM.representative, ...(listing.representative || {}) },
-    quantity: listing.quantity ?? 1,
-    price: listing.price ?? 0,
+    quantity: listing.quantity ?? "",
+    price: listing.price || "",
+    structure: listing.structure || "single",
+    contractMonths: listing.contractMonths ?? "",
     durationMonths: listing.durationMonths ?? 1,
-    feeTierIndex: Number.isInteger(listing.feeTierIndex) ? listing.feeTierIndex : null,
     exclusivityDays: days,
     exclusivityCustom: Boolean(days) && ![30, 60, 90, 180].includes(days),
     exclusivityStart: listing.exclusivityStart || today(),
-    commissionPlan: listing.commissionPlan || "",
     // Only a listing that qualifies for both models carries a real choice.
     modelChoice: listing.eligibleForA ? listing.model || "" : "",
     location: { ...EMPTY_FORM.location, ...(listing.location || {}) },
@@ -145,17 +149,17 @@ function money(n) {
 
 /** The JSON the listing routes accept, without wizard-only state. */
 function toPayload(form, submit) {
-  const { exclusivityCustom, agreement, ...rest } = form;
+  const { exclusivityCustom, agreement, modelLost, ...rest } = form;
   const checked = agreement.checked || [];
   return {
     ...rest,
-    quantity: Number(form.quantity),
-    price: Number(form.price),
+    quantity: Number(form.quantity) || 1,
+    price: Number(form.price) || 0,
+    structure: form.structure || "single",
+    contractMonths: Number(form.contractMonths) || undefined,
     durationMonths: Number(form.durationMonths),
-    feeTierIndex: Number.isInteger(form.feeTierIndex) ? form.feeTierIndex : undefined,
     exclusivityDays: form.exclusivityDays === "" ? undefined : Number(form.exclusivityDays),
     exclusivityStart: form.exclusivityStart || undefined,
-    commissionPlan: form.commissionPlan || undefined,
     modelChoice: form.modelChoice || undefined,
     subcategoryId: form.subcategoryId || undefined,
     agreement: {
@@ -241,10 +245,14 @@ export default function NewListingPage() {
   const kigaliPlaces = form.location.province === "City of Kigali"
     ? KIGALI_FAMOUS_PLACES[form.location.district] || Object.values(KIGALI_FAMOUS_PLACES).flat()
     : null;
-  const maxUnits = form.categorySlug ? maxUnitsFor(form.categorySlug, form.transactionType) : 1;
+  // The approved pricing schedule this listing is priced under.
+  const schedule = form.categorySlug ? scheduleFor(form.categorySlug, form.transactionType) : null;
+  const priceOptional = Boolean(spec.priceOptional);
+  const quantityOk = Number.isInteger(Number(form.quantity)) && Number(form.quantity) >= 1 && String(form.quantity).trim() !== "";
+  const priceOk = priceOptional || Number(form.price) > 0;
 
   useEffect(() => {
-    if (!form.categorySlug || !(Number(form.price) > 0)) {
+    if (!form.categorySlug || !priceOk || !quantityOk) {
       setDecision(null);
       setDecisionError("");
       return;
@@ -258,11 +266,12 @@ export default function NewListingPage() {
         body: JSON.stringify({
           categorySlug: form.categorySlug,
           transactionType: form.transactionType,
-          quantity: Number(form.quantity) || 1,
-          price: Number(form.price),
+          quantity: Number(form.quantity),
+          price: Number(form.price) || 0,
           months: Number(form.durationMonths),
-          feeTierIndex: Number.isInteger(form.feeTierIndex) ? form.feeTierIndex : undefined,
-          modelChoice: form.modelChoice || undefined,
+          structure: form.structure || "single",
+          contractMonths: Number(form.contractMonths) || undefined,
+          modelChoice: form.modelChoice === "A" ? "A" : undefined,
         }),
       })
         .then((r) => r.json())
@@ -274,10 +283,13 @@ export default function NewListingPage() {
           }
           setDecisionError("");
           setDecision(j.data);
-          // Lowering the price (or raising the quantity) can take a listing out
-          // of Model A. Drop a choice that no longer applies rather than letting
-          // it linger and be rejected at submit.
-          if (!j.data.comparison?.choiceRequired && form.modelChoice) set({ modelChoice: "" });
+          // A change that takes the listing out of Model A must not quietly
+          // make it a paid Model B listing: drop the choice and ask the owner
+          // to choose Model B themselves.
+          if (!j.data.comparison?.choiceRequired && form.modelChoice === "A") {
+            set({ modelChoice: "", modelLost: true });
+            toast("This listing no longer qualifies for Model A. Review the Model B fee and choose it to continue.", { type: "info" });
+          }
         })
         .catch(() => {});
     }, 250);
@@ -286,7 +298,7 @@ export default function NewListingPage() {
       ctrl.abort();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [form.categorySlug, form.transactionType, form.quantity, form.price, form.durationMonths, form.feeTierIndex, form.modelChoice]);
+  }, [form.categorySlug, form.transactionType, form.quantity, form.price, form.durationMonths, form.structure, form.contractMonths, form.modelChoice]);
 
   async function handleUpload(e, kind) {
     const files = Array.from(e.target.files || []);
@@ -376,6 +388,12 @@ export default function NewListingPage() {
         const detail = j.issues ? Object.entries(j.issues).map(([k, v]) => `${k}: ${v}`).join("; ") : j.error;
         throw new Error(detail);
       }
+      if (j.data?.quoteRequested) {
+        toast("Custom quote requested. We will notify you with the price; nothing is charged until you accept it.", { type: "success" });
+        router.push("/dashboard/listings");
+        router.refresh();
+        return;
+      }
       if (j.data?.needsPayment) {
         if (j.data.redirectUrl) {
           window.location.assign(j.data.redirectUrl);
@@ -394,7 +412,14 @@ export default function NewListingPage() {
   }
 
   // ------------------------------------------------------------ requirements
-  const effectiveModel = decision?.comparison?.choiceRequired ? form.modelChoice || null : decision?.decision?.model || null;
+  const effectiveModel = decision?.comparison?.choiceRequired
+    ? form.modelChoice || null
+    : form.modelLost && form.modelChoice !== "B"
+      ? null
+      : decision?.decision?.model || null;
+  const bFee = decision?.comparison?.modelB?.fee;
+  // Above the automatic limits: a custom quote, never an automatic amount.
+  const quoteNeeded = effectiveModel === "B" && Boolean(bFee?.quote);
   const visibleFields = spec.fields.filter((f) => fieldVisible(f, { ...form, subcategorySlug: subcategory?.slug }));
   const words = wordCount(form.description);
   // Every phone carries its country code; every email is checked for shape.
@@ -427,7 +452,8 @@ export default function NewListingPage() {
       ruleOpts
     ),
     decision?.comparison?.choiceRequired && !form.modelChoice && "Model choice",
-    decision?.comparison?.modelB?.tierMode === "choice" && effectiveModel === "B" && !Number.isInteger(form.feeTierIndex) && "Posting fee option",
+    form.modelLost && form.modelChoice !== "B" && !decision?.comparison?.choiceRequired && "Confirm Model B",
+    !quantityOk && (spec.quantity?.label || "Units / listings"),
     (invalidPhones.length > 0 || repInvalid.phone) && "Valid phone numbers",
     (invalidEmails.length > 0 || repInvalid.email) && "Valid email addresses",
     words > DESCRIPTION_MAX_WORDS && `Description under ${DESCRIPTION_MAX_WORDS} words`,
@@ -440,7 +466,7 @@ export default function NewListingPage() {
     1 +
       missingFields({ transactionType: form.transactionType, attributes: {}, location: {}, contact: {}, images: [], documents: [], ownershipProof: [] }, form.categorySlug, ruleOpts).length +
       (decision?.comparison?.choiceRequired ? 1 : 0) +
-      (decision?.comparison?.modelB?.tierMode === "choice" && effectiveModel === "B" ? 1 : 0) +
+      1 +
       1
   );
   const completionPercent = Math.round(((requiredTotal - missing.length) / requiredTotal) * 100);
@@ -452,7 +478,7 @@ export default function NewListingPage() {
   });
   const canNext = [
     form.categorySlug && form.subcategoryId && (!subcategory?.custom || form.itemType.trim()),
-    isValidRwandaLocation(form.location) && Number(form.price) > 0 && Number(form.quantity) >= 1 && Number(form.quantity) <= maxUnits && requiredFieldsDone && Boolean(decision),
+    isValidRwandaLocation(form.location) && priceOk && quantityOk && requiredFieldsDone && Boolean(decision),
     form.title.trim().length >= 3 &&
       (!spec.media.imagesRequired || form.images.length > 0) &&
       (!spec.media.documentsRequired || form.documents.length > 0) &&
@@ -462,16 +488,14 @@ export default function NewListingPage() {
     Boolean(decision) &&
       Boolean(effectiveModel) &&
       (effectiveModel !== "A" ||
-        (validExclusivityDays(Number(form.exclusivityDays)) &&
-          Boolean(form.exclusivityStart) &&
-          (!(form.transactionType === "rent" && spec.commission?.rentPlans) || Boolean(form.commissionPlan)))) &&
-      (effectiveModel !== "B" || decision.comparison.modelB.tierMode !== "choice" || Number.isInteger(form.feeTierIndex)),
+        (validExclusivityDays(Number(form.exclusivityDays)) && Boolean(form.exclusivityStart))) &&
+      (effectiveModel !== "B" || bFee?.ok || bFee?.quote),
     agreementSigned,
     true,
   ][step];
   const stepHint = [
     "Choose the category and subcategory.",
-    !isValidRwandaLocation(form.location) ? "Choose the province, district and sector." : !(Number(form.price) > 0) ? "Enter the price." : Number(form.quantity) > maxUnits ? `One posting covers at most ${maxUnits}.` : !requiredFieldsDone ? "Fill in the required fields marked *." : decisionError || "Checking which model applies…",
+    !isValidRwandaLocation(form.location) ? "Choose the province, district and sector." : !priceOk ? "Enter the price." : !quantityOk ? "Enter how many listings or units (a whole number from 1)." : !requiredFieldsDone ? "Fill in the required fields marked *." : decisionError || "Checking which model applies…",
     form.title.trim().length < 3 ? "Add a title." : words > DESCRIPTION_MAX_WORDS ? `Shorten the description to ${DESCRIPTION_MAX_WORDS} words.` : "Upload the required media.",
     invalidPhones.length || repInvalid.phone
       ? "Write every phone number with its country code, e.g. +250 788 000 000."
@@ -479,7 +503,7 @@ export default function NewListingPage() {
         ? "Fix the email addresses marked in red."
         : `Still needed: ${missing.filter((m) => CONTACT_MISSING.test(m)).join(", ")}.`,
     "Upload an ownership or authorization proof.",
-    effectiveModel ? "Complete the choices marked *." : "Choose Model A or Model B.",
+    effectiveModel ? (bFee && !bFee.ok && !bFee.quote ? bFee.error : "Complete the choices marked *.") : form.modelLost ? "Choose Model B to continue." : "Choose Model A or Model B.",
     !allTicked ? "Tick every declaration." : "Type your name exactly as the signatory name.",
     "",
   ][step];
@@ -560,9 +584,10 @@ export default function NewListingPage() {
                               transactionType: c.transactionTypes[0] || "sale",
                               attributes: {},
                               modelChoice: "",
-                              feeTierIndex: null,
-                              commissionPlan: "",
-                              quantity: 1,
+                              modelLost: false,
+                              structure: "single",
+                              contractMonths: "",
+                              quantity: "",
                             })
                           }
                           className={`rounded-xl border-2 px-3 py-3 text-left transition ${active ? "border-brand bg-brand-50" : "border-line bg-surface hover:border-brand/40"}`}
@@ -585,7 +610,6 @@ export default function NewListingPage() {
                         set({
                           transactionType,
                           modelChoice: "",
-                          commissionPlan: "",
                           // Rentals and sales offer different subcategories.
                           ...(subcategoryAllowed(subcategory, transactionType) ? {} : { subcategoryId: "", itemType: "" }),
                         })
@@ -671,13 +695,33 @@ export default function NewListingPage() {
                 </div>
 
                 <div className="grid gap-4 sm:grid-cols-2">
-                  <FormField label={priceLabel} required hint={priceInWords(form.price) || "Figure, in Rwandan francs."}>
-                    <TextInput icon={Banknote} type="number" min="1" inputMode="numeric" aria-invalid={!(Number(form.price) > 0)} value={form.price || ""} onChange={(e) => set({ price: e.target.value === "" ? 0 : Number(e.target.value) })} />
+                  <FormField
+                    label={priceLabel}
+                    required={!priceOptional}
+                    hint={priceInWords(form.price) || (priceOptional ? "Shown to applicants; it does not change the fee." : "Type your price, e.g. 5000. Figure in Rwandan francs.")}
+                  >
+                    <TextInput icon={Banknote} type="number" min="1" inputMode="numeric" placeholder="Type your price, e.g. 5000" aria-invalid={!priceOk} value={form.price} onChange={(e) => set({ price: e.target.value === "" ? "" : Number(e.target.value) })} />
                   </FormField>
-                  <FormField label={spec.quantity?.label || "Units / listings"} required hint={Number(form.quantity) > maxUnits ? `At most ${maxUnits} per posting.` : spec.quantity?.hint}>
-                    <TextInput type="number" min="1" max={maxUnits} aria-invalid={Number(form.quantity) > maxUnits || Number(form.quantity) < 1} value={form.quantity} onChange={(e) => set({ quantity: e.target.value === "" ? "" : Number(e.target.value) })} />
+                  <FormField
+                    label={spec.quantity?.label || "Number of listings / units"}
+                    required
+                    hint={Number(form.quantity) > 20 ? "More than 20 goes to a custom quote from our team." : "1 to 20 are priced automatically; more needs a custom quote."}
+                  >
+                    <TextInput type="number" min="1" step="1" inputMode="numeric" placeholder="e.g. 1" aria-invalid={!quantityOk} value={form.quantity} onChange={(e) => set({ quantity: e.target.value === "" ? "" : Number(e.target.value) })} />
                   </FormField>
                 </div>
+
+                {/* Only where Model A could apply: how the listing is offered. */}
+                {schedule?.a && (
+                  <FormField label="Seller / listing structure" required hint="Model A is for one single asset, or a whole building marketed as one.">
+                    <SegmentedControl
+                      value={form.structure}
+                      onChange={(structure) => set({ structure })}
+                      columns="sm:grid-cols-2"
+                      options={structuresFor(form.categorySlug).map((k) => ({ value: k, label: STRUCTURES[k] }))}
+                    />
+                  </FormField>
+                )}
 
                 {visibleFields.length > 0 && (
                   <div className="space-y-4 rounded-xl border border-line bg-panel/60 p-4">
@@ -955,11 +999,14 @@ export default function NewListingPage() {
                 <Row k="Price" v={money(Number(form.price))} />
                 <Row k={spec.quantity?.label || "Units"} v={form.quantity} />
                 <Row k="Model" v={effectiveModel ? `Model ${effectiveModel}` : "-"} />
-                {effectiveModel === "B" && decision?.comparison?.modelB?.fee && (
-                  <Row k="Listing fee" v={`${money(decision.comparison.modelB.fee.total)} · ${decision.comparison.modelB.fee.tierLabel || ""} · ${form.durationMonths} month(s)`} />
+                {effectiveModel === "B" && bFee?.ok && (
+                  <Row k="Advertising fee" v={`${money(bFee.total)} · ${form.durationMonths} month(s)${bFee.discountRate ? `, ${Math.round(bFee.discountRate * 100)}% off` : ""} · VAT incl.`} />
                 )}
+                {quoteNeeded && <Row k="Advertising fee" v="Custom quote from our team" />}
                 {effectiveModel === "A" && <Row k="Exclusivity" v={`${form.exclusivityDays} days from ${form.exclusivityStart}`} />}
-                {effectiveModel === "A" && form.commissionPlan && <Row k="Marketing fee" v={form.commissionPlan === "ongoing" ? "Ongoing — 8% monthly" : "One-time"} />}
+                {effectiveModel === "A" && decision?.comparison?.modelA?.estimate && (
+                  <Row k="Marketing Fee (after a verified deal)" v={`about ${money(decision.comparison.modelA.estimate.fee)} · nothing upfront`} />
+                )}
                 <Row k="Images" v={`${form.images.length}`} />
                 <Row k="Documents" v={`${form.documents.length}`} />
                 <Row k="Ownership proof" v={`${form.ownershipProof.length}`} />
@@ -970,9 +1017,14 @@ export default function NewListingPage() {
                     <p className="mt-1 text-xs">{missing.join(", ")}</p>
                   </div>
                 )}
-                {effectiveModel === "B" && (
+                {effectiveModel === "B" && !quoteNeeded && (
                   <p className="pt-2 text-xs font-semibold text-ink-faint">
-                    "Pay listing fee" takes you to AfriPay. After payment the listing goes to admin review (within 24 hours) and the receipt is emailed to you.
+                    "Pay listing fee" takes you to AfriPay. The amount is recalculated on our server before you pay. After payment the listing goes to admin review (within 24 hours) and the receipt is emailed to you.
+                  </p>
+                )}
+                {quoteNeeded && (
+                  <p className="pt-2 text-xs font-semibold text-amber-800">
+                    {bFee.quoteReason} Submitting sends your listing to our team for a price. Nothing is charged until you accept the quote; you will be notified and can pay from your listings.
                   </p>
                 )}
               </div>
@@ -989,7 +1041,7 @@ export default function NewListingPage() {
                 <>
                   <button className="btn-outline" disabled={submitting} onClick={() => submit(true)}>Save draft</button>
                   <SubmitButton loading={submitting} disabled={missing.length > 0 || !decision} onClick={() => submit(false)}>
-                    {submitting ? "Processing..." : effectiveModel === "B" ? "Pay listing fee" : "Submit for approval"}
+                    {submitting ? "Processing..." : quoteNeeded ? "Request custom quote" : effectiveModel === "B" ? "Pay listing fee" : "Submit for approval"}
                   </SubmitButton>
                 </>
               )}
@@ -1013,8 +1065,12 @@ export default function NewListingPage() {
             {decision && (
               <div className={`rounded-xl p-3 text-sm ${effectiveModel === "A" ? "bg-emerald-50 text-emerald-800" : "bg-amber-50 text-amber-800"}`}>
                 <p className="font-bold">{effectiveModel ? `Model ${effectiveModel}` : "Model A or B — your choice"}</p>
-                {effectiveModel === "B" && decision.comparison?.modelB?.fee && (
-                  <p className="mt-1 text-xs">Listing fee {money(decision.comparison.modelB.fee.total)} for {form.durationMonths} month(s)</p>
+                {effectiveModel === "B" && bFee?.ok && (
+                  <p className="mt-1 text-xs">Advertising fee {money(bFee.total)} for {form.durationMonths} month(s), VAT included</p>
+                )}
+                {quoteNeeded && <p className="mt-1 text-xs">Custom quote: {bFee.quoteReason}</p>}
+                {effectiveModel === "A" && decision.comparison?.modelA?.estimate && (
+                  <p className="mt-1 text-xs">No upfront fee. Marketing Fee about {money(decision.comparison.modelA.estimate.fee)} after a verified deal.</p>
                 )}
                 {effectiveModel !== "B" && <p className="mt-1 text-xs">{decision.decision.eligibilityReason}</p>}
               </div>

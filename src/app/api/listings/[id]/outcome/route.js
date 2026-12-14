@@ -6,13 +6,13 @@ import User from "@/models/User";
 import Commission from "@/models/Commission";
 import PlatformSettings, { getSettings } from "@/models/PlatformSettings";
 import { DEFAULT_SETTINGS } from "@/data/catalog";
-import { computeCommission } from "@/lib/pricing";
-import { dealCommission } from "@/data/listingForms";
+import { modelAFee, PRICING_VERSION, VAT_RATE } from "@/lib/pricingPolicy";
+import { notifyUser } from "@/models/Notification";
+import { formatRwf } from "@/lib/format";
 import { audit } from "@/models/AuditLog";
 import { assessDealOutcome } from "@/lib/fraudService";
 import { ok, fail, requireAuth } from "@/lib/api";
 import { ROLES, LISTING_STATUS, LISTING_MODELS, DEAL_OUTCOMES, SELLER_ROLES } from "@/lib/constants";
-import { dispatch } from "@/lib/notificationService";
 
 const schema = z.object({
   outcome: z.enum([DEAL_OUTCOMES.SOLD, DEAL_OUTCOMES.RENTED, DEAL_OUTCOMES.NOT_CONCLUDED]),
@@ -20,6 +20,12 @@ const schema = z.object({
   completedDate: z.string().optional(),
   // Rentals: the contract length, which decides a one-time commission.
   contractMonths: z.number().int().min(1).max(120).optional(),
+  // Signed sale or rental documents (private uploads).
+  proof: z
+    .array(z.object({ publicId: z.string().min(1), resourceType: z.string().optional().default("image") }))
+    .max(5)
+    .optional()
+    .default([]),
 });
 
 // POST /api/listings/:id/outcome — owner reports the off-platform deal result.
@@ -36,7 +42,7 @@ export async function POST(req, { params }) {
   }
   const parsed = schema.safeParse(body);
   if (!parsed.success) return fail("Validation failed", 422, { issues: parsed.error.flatten().fieldErrors });
-  const { outcome, finalAmount, completedDate, contractMonths } = parsed.data;
+  const { outcome, finalAmount, completedDate, contractMonths, proof } = parsed.data;
 
   await connectDB();
   const listing = await Listing.findById(params.id);
@@ -80,44 +86,55 @@ export async function POST(req, { params }) {
 
   let commission = null;
 
-  // Commission applies only to Model A concluded deals.
+  // Model A concluded deals: the reported value is recorded with the fee the
+  // approved policy gives it, but it is NOT a charge yet. An administrator
+  // verifies the final value and the signed contract first (admin > Deals).
   if (concluded && listing.model === LISTING_MODELS.A) {
-    // The rate (or, for rentals, the plan the owner signed) comes from the
-    // category's listing form; amounts are VAT-inclusive.
-    const deal = dealCommission({
-      slug: category?.slug,
+    if (outcome === DEAL_OUTCOMES.RENTED && !contractMonths) {
+      return fail("Enter the length of the signed rental contract, in months", 422);
+    }
+    const estimate = modelAFee({
+      categorySlug: category?.slug,
       transactionType: listing.transactionType,
-      finalAmount,
-      commissionPlan: listing.commissionPlan,
+      value: finalAmount,
       contractMonths,
-      fallbackPercent: category?.commissionPercent ?? 0,
     });
-    const calc = computeCommission({
-      amount: deal.base,
-      commissionPercent: deal.percent,
-      vatRate: settings.vatRate,
-    });
-
-    const dueDate = new Date(Date.now() + 7 * 24 * 3600 * 1000);
+    const total = estimate?.fee ?? 0;
+    const netExVat = Math.round(total / (1 + (settings.vatRate ?? VAT_RATE)));
     commission = await Commission.create({
       listing: listing._id,
       owner: listing.owner,
       dealOutcome: outcome,
       finalAmount,
-      commissionPercent: calc.commissionPercent,
-      total: calc.total,
-      vatPortion: calc.vatPortion,
-      status: "invoiced",
-      dueDate,
+      contractMonths: outcome === DEAL_OUTCOMES.RENTED ? contractMonths : null,
+      commissionPercent: estimate?.effectiveRate ?? 0,
+      effectiveRate: estimate?.effectiveRate ?? 0,
+      pricingVersion: PRICING_VERSION,
+      total,
+      vatPortion: total - netExVat,
+      proof,
+      status: "pending_verification",
     });
 
-    // Increment the owner's outstanding balance -> restricts new exclusive listings.
-    await User.updateOne({ _id: listing.owner }, { $inc: { commissionDue: calc.total } });
-
-    await dispatch("commission_invoiced", {
-      userId: listing.owner,
-      data: { listing, commission },
+    await notifyUser({
+      user: listing.owner,
+      type: "deal_reported",
+      title: "Deal reported — awaiting verification",
+      body: `Thank you. We will verify the final value of “${listing.title}”. Your Marketing Fee invoice (estimated ${formatRwf(total)}) is issued after verification.`,
+      link: "/dashboard/invoices",
     });
+    const admins = await User.find({ role: ROLES.ADMIN }).select("_id").lean();
+    await Promise.all(
+      admins.map((a) =>
+        notifyUser({
+          user: a._id,
+          type: "deal_reported",
+          title: "Model A deal to verify",
+          body: `“${listing.title}” reported ${outcome} at ${formatRwf(finalAmount)}.`,
+          link: "/dashboard/admin/deals",
+        })
+      )
+    );
   }
 
   await listing.save();
