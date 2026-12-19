@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { Calculator, Check, Search } from "lucide-react";
 import {
@@ -43,6 +43,15 @@ export default function PricingCalculator() {
   const [structure, setStructure] = useState("single");
   const [months, setMonths] = useState(1);
   const [contractMonths, setContractMonths] = useState("");
+
+  // Arriving from the "Pricing" menu link (/pricing#calculator): the page
+  // streams in after a loading screen, so the browser's own jump to the
+  // anchor happens before this section exists. Go to it once it does.
+  useEffect(() => {
+    if (window.location.hash !== "#calculator") return;
+    const t = setTimeout(() => document.getElementById("calculator")?.scrollIntoView({ block: "start" }), 60);
+    return () => clearTimeout(t);
+  }, []);
 
   const cat = CATEGORIES.find((c) => c.slug === slug);
   const matches = CATEGORIES.filter((c) => c.name.toLowerCase().includes(query.trim().toLowerCase()));

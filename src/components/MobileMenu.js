@@ -14,7 +14,7 @@ import {
 const MAIN_NAV = [
   { label: "View Requests", href: "/seekers", icon: Inbox },
   { label: "Post Request", href: "/seekers/new", icon: FilePlus2 },
-  { label: "Pricing", href: "/pricing", icon: Tag },
+  { label: "Pricing & calculator", href: "/pricing#calculator", icon: Tag },
   { label: "How it works", href: "/#how", icon: HelpCircle },
   { label: "Contact", href: "/contact", icon: MessageCircle },
 ];

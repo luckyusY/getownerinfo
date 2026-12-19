@@ -86,7 +86,7 @@ const MENUS = [
       {
         title: "How selling works",
         links: [
-          ["Pricing & fees", "/pricing"],
+          ["Fee calculator", "/pricing#calculator"],
           ["Model A vs Model B", "/pricing#models"],
           ["Owner verification", "/faq"],
         ],
@@ -106,6 +106,8 @@ const MENUS = [
       },
     ],
   },
+  // The fee calculator, one click from every page.
+  { label: "Pricing", href: "/pricing#calculator" },
   { label: "How It Works", href: "/#how" },
   {
     label: "Explore",
