@@ -35,7 +35,12 @@ function RevealedContact({ revealed, unlockId }) {
             v={[loc.street, loc.houseNumber && `No. ${loc.houseNumber}`, loc.upi && `UPI ${loc.upi}`].filter(Boolean).join(", ")}
           />
         )}
+        {loc.yardAddress && <Field k="Parking / yard address" v={loc.yardAddress} />}
+        {loc.exactLocation && <Field k="Exact location" v={loc.exactLocation} />}
         {loc.mapsLink && <Field k="Map / location" v={loc.mapsLink} link />}
+        {(revealed.portfolio || []).map((d, i) => (
+          <Field key={d.url} k={i === 0 ? "Portfolio" : ""} v={d.url} link />
+        ))}
         {loc.mapsPin?.lat && <Field k="Map pin" v={`${loc.mapsPin.lat}, ${loc.mapsPin.lng}`} />}
       </dl>
 
@@ -61,7 +66,7 @@ function RevealedContact({ revealed, unlockId }) {
 // Owner first, then the other people to call, then the free-text extras.
 const REVEAL_ORDER = [
   "ownerName", "ownerPhone", "ownerEmail", "whatsapp", "ownerPhone2", "companyName", "tin", "managerName",
-  "keysManagerName", "keysManagerPhone", "keysManagerEmail",
+  "keysManagerName", "keysManagerPhone", "keysManagerEmail", "driverName", "driverPhone",
   "thirdPartyName", "thirdPartyPhone", "thirdPartyEmail", "thirdPartyContact",
   "applicationMethod", "applicationLink", "recruiterIntro", "portfolioLinks", "portfolioDescription",
 ];

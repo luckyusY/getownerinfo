@@ -36,7 +36,7 @@ import administrativeUnits from "@/data/rwandaAdministrativeUnits.json";
 import { KIGALI_FAMOUS_PLACES } from "@/data/locations";
 import {
   AGREEMENT_VERSION,
-  DESCRIPTION_MAX_WORDS,
+  descriptionMaxFor,
   PHONE_CONTACT_FIELDS,
   EMAIL_CONTACT_FIELDS,
   isEmail,
@@ -101,6 +101,8 @@ const EMPTY_FORM = {
   features: [],
   images: [],
   documents: [],
+  portfolio: [],
+  adminNotes: "",
   ownershipProof: [],
   agreement: { checked: [], signatoryName: "", signature: "" },
 };
@@ -135,6 +137,8 @@ function hydrateForm(listing) {
     features: listing.features || [],
     images: (listing.images || []).filter((m) => m && m.url && m.publicId),
     documents: (listing.documents || []).filter((m) => m && m.url && m.publicId),
+    portfolio: (listing.portfolio || []).filter((m) => m && m.url && m.publicId),
+    adminNotes: listing.adminNotes || "",
     ownershipProof: listing.ownershipProof || [],
     // Always re-signed: an agreement is signed against the values being
     // submitted now, not the ones saved when the draft was last touched.
@@ -304,8 +308,8 @@ export default function NewListingPage() {
     const files = Array.from(e.target.files || []);
     e.target.value = "";
     if (!files.length) return;
-    const limits = { image: spec.media.maxImages, document: spec.media.maxDocuments };
-    const current = { image: form.images.length, document: form.documents.length }[kind] ?? 0;
+    const limits = { image: spec.media.maxImages, document: spec.media.maxDocuments, portfolio: spec.media.maxPortfolio };
+    const current = { image: form.images.length, document: form.documents.length, portfolio: form.portfolio.length }[kind] ?? 0;
     if (limits[kind] && current + files.length > limits[kind]) {
       toast(`You can upload at most ${limits[kind]} ${kind === "image" ? "images" : "documents"}.`, { type: "error" });
       return;
@@ -318,7 +322,8 @@ export default function NewListingPage() {
         const res = await fetch("/api/upload", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ file: dataUrl, kind }),
+          // Portfolio files are ordinary documents; only where they are shown differs.
+          body: JSON.stringify({ file: dataUrl, kind: kind === "portfolio" ? "document" : kind }),
         });
         const j = await res.json().catch(() => null);
         if (!j?.success) throw new Error(j?.error || `the server refused the file (${res.status})`);
@@ -327,6 +332,7 @@ export default function NewListingPage() {
       setForm((f) => {
         if (kind === "image") return { ...f, images: [...f.images, ...uploaded.map(({ url, publicId }) => ({ url, publicId }))] };
         if (kind === "document") return { ...f, documents: [...f.documents, ...uploaded] };
+        if (kind === "portfolio") return { ...f, portfolio: [...f.portfolio, ...uploaded] };
         return { ...f, ownershipProof: [...f.ownershipProof, ...uploaded.map(({ url, publicId, resourceType }) => ({ url, publicId, resourceType }))] };
       });
     } catch (err) {
@@ -422,6 +428,7 @@ export default function NewListingPage() {
   const quoteNeeded = effectiveModel === "B" && Boolean(bFee?.quote);
   const visibleFields = spec.fields.filter((f) => fieldVisible(f, { ...form, subcategorySlug: subcategory?.slug }));
   const words = wordCount(form.description);
+  const maxWords = descriptionMaxFor(form.categorySlug);
   // Every phone carries its country code; every email is checked for shape.
   const invalidEmails = EMAIL_CONTACT_FIELDS.filter((key) => form.contact[key] && !isEmail(form.contact[key]));
   const rep = form.representative || {};
@@ -456,7 +463,7 @@ export default function NewListingPage() {
     !quantityOk && (spec.quantity?.label || "Units / listings"),
     (invalidPhones.length > 0 || repInvalid.phone) && "Valid phone numbers",
     (invalidEmails.length > 0 || repInvalid.email) && "Valid email addresses",
-    words > DESCRIPTION_MAX_WORDS && `Description under ${DESCRIPTION_MAX_WORDS} words`,
+    words > maxWords && `Description under ${maxWords} words`,
     !agreementSigned && "Signed declaration",
   ].filter(Boolean);
   // The denominator is what an untouched form of this category would be
@@ -482,7 +489,7 @@ export default function NewListingPage() {
     form.title.trim().length >= 3 &&
       (!spec.media.imagesRequired || form.images.length > 0) &&
       (!spec.media.documentsRequired || form.documents.length > 0) &&
-      words <= DESCRIPTION_MAX_WORDS,
+      words <= maxWords,
     !missing.some((m) => CONTACT_MISSING.test(m)) && invalidPhones.length === 0 && invalidEmails.length === 0 && !repInvalid.phone && !repInvalid.email,
     form.ownershipProof.length > 0,
     Boolean(decision) &&
@@ -496,7 +503,7 @@ export default function NewListingPage() {
   const stepHint = [
     "Choose the category and subcategory.",
     !isValidRwandaLocation(form.location) ? "Choose the province, district and sector." : !priceOk ? "Enter the price." : !quantityOk ? "Enter how many listings or units (a whole number from 1)." : !requiredFieldsDone ? "Fill in the required fields marked *." : decisionError || "Checking which model applies…",
-    form.title.trim().length < 3 ? "Add a title." : words > DESCRIPTION_MAX_WORDS ? `Shorten the description to ${DESCRIPTION_MAX_WORDS} words.` : "Upload the required media.",
+    form.title.trim().length < 3 ? "Add a title." : words > maxWords ? `Shorten the description to ${maxWords} words.` : "Upload the required media.",
     invalidPhones.length || repInvalid.phone
       ? "Write every phone number with its country code, e.g. +250 788 000 000."
       : invalidEmails.length || repInvalid.email
@@ -745,11 +752,11 @@ export default function NewListingPage() {
                   <TextInput icon={FileCheck2} minLength={3} maxLength={160} aria-invalid={form.title.trim().length < 3} value={form.title} onChange={(e) => set({ title: e.target.value })} />
                 </FormField>
                 <FormField
-                  label={`Description (max ${DESCRIPTION_MAX_WORDS} words)`}
-                  error={words > DESCRIPTION_MAX_WORDS ? `${words} words — shorten it to ${DESCRIPTION_MAX_WORDS}.` : null}
-                  hint={`${words} / ${DESCRIPTION_MAX_WORDS} words${spec.descriptionHint ? ` · ${spec.descriptionHint}` : ""}`}
+                  label={`Description (max ${maxWords} words)`}
+                  error={words > maxWords ? `${words} words — shorten it to ${maxWords}.` : null}
+                  hint={`${words} / ${maxWords} words${spec.descriptionHint ? ` · ${spec.descriptionHint}` : ""}`}
                 >
-                  <TextareaInput rows={6} value={form.description} aria-invalid={words > DESCRIPTION_MAX_WORDS} onChange={(e) => set({ description: e.target.value })} />
+                  <TextareaInput rows={6} value={form.description} aria-invalid={words > maxWords} onChange={(e) => set({ description: e.target.value })} />
                 </FormField>
 
                 <FileUploadBox
@@ -872,6 +879,34 @@ export default function NewListingPage() {
                       );
                     })}
                 </div>
+                {spec.media.portfolioLabel && (
+                  <div className="space-y-2">
+                    <FileUploadBox
+                      label={spec.media.portfolioLabel}
+                      hint="Optional · shown to buyers only after they pay the token · PDF, Word or image"
+                      accept="application/pdf,.doc,.docx,image/*"
+                      multiple
+                      count={form.portfolio.length}
+                      uploading={uploading === "portfolio"}
+                      onChange={(e) => handleUpload(e, "portfolio")}
+                    />
+                    {form.portfolio.length > 0 && (
+                      <ul className="grid gap-1.5">
+                        {form.portfolio.map((d) => (
+                          <li key={d.publicId} className="flex items-center justify-between gap-3 rounded-lg border border-line bg-surface px-3 py-2 text-sm">
+                            <span className="inline-flex min-w-0 items-center gap-2 font-semibold text-ink">
+                              <FileText className="h-4 w-4 shrink-0 text-brand" />
+                              <span className="truncate">{d.name || "Portfolio file"}</span>
+                            </span>
+                            <button type="button" aria-label="Remove portfolio file" onClick={() => removeMedia("portfolio", d.publicId)} className="text-ink-faint hover:text-red-600">
+                              <X className="h-4 w-4" />
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
                 <div className="space-y-4 rounded-xl border border-line bg-panel/60 p-4">
                   <p className="text-sm font-bold text-ink">Exact address</p>
                   <div className="grid gap-4 sm:grid-cols-2">
@@ -901,6 +936,9 @@ export default function NewListingPage() {
                   uploading={uploading === "proof"}
                   onChange={(e) => handleUpload(e, "proof")}
                 />
+                <FormField label="Notes / comments for admin (optional)" hint="Only our verification team sees this.">
+                  <TextareaInput rows={3} maxLength={2000} value={form.adminNotes} onChange={(e) => set({ adminNotes: e.target.value })} />
+                </FormField>
                 <div className="rounded-xl border border-line bg-panel/60 p-4 text-sm text-ink-soft">
                   <p className="font-bold text-ink">Identity verification</p>
                   <p className="mt-1">
@@ -1137,7 +1175,8 @@ function AttributeInput({ field, value, onChange }) {
       case "number":
         return <TextInput type="number" min="0" value={value ?? ""} onChange={(e) => onChange(e.target.value === "" ? "" : Number(e.target.value))} />;
       case "date":
-        return <TextInput type="date" min={new Date().toISOString().slice(0, 10)} aria-invalid={field.required && empty} value={value || ""} onChange={(e) => onChange(e.target.value)} />;
+        // Deadlines must be in the future; expiry dates (insurance, inspection) may already have passed.
+        return <TextInput type="date" min={field.anyDate ? undefined : new Date().toISOString().slice(0, 10)} aria-invalid={field.required && empty} value={value || ""} onChange={(e) => onChange(e.target.value)} />;
       default:
         return <TextInput value={value || ""} placeholder={field.placeholder} maxLength={200} onChange={(e) => onChange(e.target.value)} />;
     }

@@ -86,6 +86,11 @@ export default function ModerationQueue() {
                       <FileCheck2 className="h-3.5 w-3.5" /> {(l.ownershipProof || []).length} proof files
                     </span>
                   </div>
+                  {l.adminNotes && (
+                    <p className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900">
+                      Owner's note to admin: {l.adminNotes}
+                    </p>
+                  )}
                 </div>
                 <div className="flex shrink-0 gap-2">
                   <button className="btn-primary" disabled={busyId === l.id} onClick={() => moderate(l.id, "approve")}>

@@ -25,9 +25,12 @@ const CAR_BRANDS = ["Toyota", "Nissan", "Mitsubishi", "Suzuki", "Honda", "Hyunda
 const MOTORCYCLE_BRANDS = ["TVS", "Bajaj", "SPIRO", "Honda", "Yamaha", "Suzuki", "Hero", "Dayun", "Haojin", "Zongshen", "Others"];
 const ELECTRONICS_BRANDS = ["Samsung", "Apple", "Tecno", "Infinix", "Xiaomi", "Huawei", "HP", "Dell", "Lenovo", "Sony", "Others"];
 const APPLIANCE_BRANDS = ["LG", "Samsung", "Hisense", "Bosch", "Whirlpool", "Midea", "Panasonic", "Others"];
+const BUSINESS_TYPES = ["Restaurants / Cafes / Food Businesses", "Retail Shops / Boutiques / Stores", "Service Businesses (Salons, Car Wash, Repair Shops, etc.)", "Manufacturing / Production Units", "Agricultural / Agro-Processing Businesses", "Tech / Digital Businesses (Websites, Apps, Agencies)", "Hotels / Lodging / Guesthouses", "Health / Medical Businesses (Clinics, Pharmacies, Labs)", "Transport & Logistics Businesses", "Education / Training Centers", "Printing / Publishing / Media Houses", "Wholesale / Distribution", "Franchises", "Real Estate / Property Management Businesses", "Import / Export Businesses", "Construction / Contracting Firms", "Security Services Companies", "Energy / Utilities Businesses", "Entertainment / Event Management Businesses"];
 // Vehicle subcategories that carry the full car filter set.
 const MOTOR_VEHICLES = ["cars", "buses", "pickups-vans", "trucks"];
-const OTHER_VEHICLE_SUBS = ["heavy-machinery", "auto-parts", "boats"];
+const OTHER_VEHICLE_SUBS = ["heavy-machinery", "auto-parts", "boats", "other"];
+// Year of manufacture, newest first.
+const YEARS = Array.from({ length: 2027 - 1980 + 1 }, (_, i) => String(2027 - i));
 const EXPERIENCE_LEVELS = ["Entry", "Mid", "Senior", "Manager", "Executive", "Other"];
 const WORK_MODES = ["On-site", "Remote", "Hybrid"];
 
@@ -66,6 +69,11 @@ export const CONTACT_FIELD_LABELS = {
   thirdPartyName: "Third-party / other contact person — full name",
   thirdPartyPhone: "Third-party phone",
   thirdPartyEmail: "Third-party email",
+  driverName: "Driver name (optional)",
+  driverPhone: "Driver phone",
+  yardAddress: "Parking / yard address",
+  exactLocation: "Exact location",
+  adminNotes: "Notes / comments for admin",
   applicationMethod: "Application method",
   applicationLink: "Application link (if any)",
   recruiterIntro: "Recruiter background / introduction",
@@ -78,7 +86,7 @@ export const CONTACT_FIELD_LABELS = {
 };
 
 // Contact fields that hold a phone number and are checked as one.
-export const PHONE_CONTACT_FIELDS = ["ownerPhone", "ownerPhone2", "whatsapp", "keysManagerPhone", "thirdPartyPhone"];
+export const PHONE_CONTACT_FIELDS = ["ownerPhone", "ownerPhone2", "whatsapp", "keysManagerPhone", "thirdPartyPhone", "driverPhone"];
 export const EMAIL_CONTACT_FIELDS = ["ownerEmail", "keysManagerEmail", "thirdPartyEmail"];
 
 /**
@@ -97,7 +105,7 @@ export function isEmail(value) {
   return typeof value === "string" && /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(value.trim());
 }
 // Contact fields kept in listing.location rather than listing.contact.
-export const LOCATION_CONTACT_FIELDS = ["upi", "street", "houseNumber", "mapsLink"];
+export const LOCATION_CONTACT_FIELDS = ["upi", "street", "houseNumber", "mapsLink", "yardAddress", "exactLocation"];
 
 /** Model A exclusivity choices, in days (the forms' "GetOwnerInfo rights"). */
 export const EXCLUSIVITY_DAY_OPTIONS = [30, 60, 90, 180];
@@ -299,7 +307,7 @@ export const LISTING_FORMS = {
     price: { sale: "Price (Rwf)" },
     quantity: { label: "Listings covered", hint: "1–5, 6–20, or 21–50 listings." },
     media: { maxImages: 10, imagesRequired: true, documentsLabel: "Attachment (e.g. invoice, warranty proof)", maxDocuments: 5 },
-    contact: [...BASE_CONTACT, ...ADDRESS_FIELDS],
+    contact: [...BASE_CONTACT, "exactLocation", ...ADDRESS_FIELDS],
     fees: {
       sale: [
         { upTo: 5, monthly: 30_000, label: "1–5 listings" },
@@ -376,6 +384,7 @@ export const LISTING_FORMS = {
       { slug: "other", name: "Other Businesses", custom: true },
     ],
     fields: [
+      { key: "alsoSubcategories", label: "Also fits (optional — choose any other types this business covers)", type: "chips", options: BUSINESS_TYPES },
       { key: "businessType", label: "Business type / industry", type: "text" },
       { key: "sizeCapacity", label: "Size / capacity / staff count", type: "text" },
       { key: "equipmentIncluded", label: "Equipment / assets included", type: "yesno" },
@@ -385,7 +394,7 @@ export const LISTING_FORMS = {
     ],
     price: { sale: "Sale price (Rwf)" },
     quantity: { label: "Businesses / franchises covered", hint: "1 business, or 2–5 businesses." },
-    media: { maxImages: 10, imagesRequired: true, documentsLabel: "Documents / brochures / financials", maxDocuments: 5 },
+    media: { maxImages: 10, imagesRequired: true, documentsLabel: "Documents / brochures / financials", maxDocuments: 5, portfolioLabel: "Portfolio / assets media (max 5)", maxPortfolio: 5 },
     contact: [...BASE_CONTACT, "portfolioDescription", ...ADDRESS_FIELDS],
     fees: {
       sale: [
@@ -506,6 +515,8 @@ export const LISTING_FORMS = {
       documentsLabel: "Documents (e.g. proposal, certificate)",
       documentsRequired: true,
       maxDocuments: 5,
+      portfolioLabel: "Portfolios (max 5 files)",
+      maxPortfolio: 5,
     },
     contact: [...BASE_CONTACT, "portfolioLinks", "portfolioDescription", ...ADDRESS_FIELDS],
     contactLabels: { ownerName: "Owner / service provider full name", managerName: "Contact / manager name", thirdPartyContact: "Third-party / assistant contact (if any)" },
@@ -540,7 +551,7 @@ export const LISTING_FORMS = {
     ],
     price: { sale: "Price / min price (Rwf)" },
     quantity: { label: "Listings covered", hint: "1–10, 11–30, or 31–50 listings." },
-    media: { maxImages: 10, imagesRequired: true, documentsLabel: "Attachment (e.g. certificate / invoice / brochure)", maxDocuments: 5 },
+    media: { maxImages: 10, imagesRequired: true, documentsLabel: "Attachment (e.g. certificate / invoice / brochure)", maxDocuments: 5, portfolioLabel: "Portfolio (media upload)", maxPortfolio: 5 },
     contact: [...BASE_CONTACT, "portfolioLinks", ...ADDRESS_FIELDS],
     fees: {
       sale: [
@@ -566,7 +577,7 @@ export const LISTING_FORMS = {
     fields: [F.condition],
     price: { sale: "Price (Rwf)" },
     quantity: { label: "Listings covered", hint: "One listing per posting fee." },
-    media: { maxImages: 10, imagesRequired: true, documentsLabel: "Attachment (optional — specs sheet / invoice / brochure)", maxDocuments: 5 },
+    media: { maxImages: 10, imagesRequired: true, documentsLabel: "Attachment (optional — specs sheet / invoice / brochure)", maxDocuments: 5, portfolioLabel: "Portfolio media", maxPortfolio: 5 },
     contact: [...BASE_CONTACT, "portfolioLinks", ...ADDRESS_FIELDS],
     contactLabels: { ownerName: "Owner / service provider full name", managerName: "Contact / manager name" },
     // The owner picks the tier: the form prices by the item's class, not count.
@@ -595,32 +606,54 @@ export const LISTING_FORMS = {
       { slug: "heavy-machinery", name: "Heavy Machinery & Construction Equipment" },
       { slug: "auto-parts", name: "Auto Parts & Accessories" },
       { slug: "boats", name: "Boats & Watercraft" },
+      { slug: "other", name: "Other", custom: true },
     ],
+    // "Vehicles & Motors Listing Form" (supplied 2026-12-19).
     fields: [
-      { key: "brand", label: "Brand", type: "select", options: CAR_BRANDS, showIf: { subcategory: MOTOR_VEHICLES } },
-      { key: "brand", label: "Brand", type: "select", options: MOTORCYCLE_BRANDS, showIf: { subcategory: ["motorcycles"] } },
-      { key: "brand", label: "Brand", type: "text", showIf: { subcategory: OTHER_VEHICLE_SUBS } },
-      { key: "brandOther", label: "Brand (other)", type: "text", showIf: { field: "brand", equals: "Others" } },
-      { key: "model", label: "Model", type: "text" },
-      { key: "year", label: "Year", type: "number" },
-      { key: "mileageKm", label: "Mileage (km)", type: "number", showIf: { subcategory: MOTOR_VEHICLES } },
-      { key: "fuel", label: "Fuel", type: "select", options: ["Petrol", "Diesel", "Hybrid", "Electric"], showIf: { subcategory: MOTOR_VEHICLES } },
-      { key: "fuel", label: "Fuel", type: "select", options: ["Petrol", "Electric"], showIf: { subcategory: ["motorcycles"] } },
+      // Basic vehicle information
+      { key: "brand", label: "Make / brand", type: "select", options: CAR_BRANDS, required: true, showIf: { subcategory: MOTOR_VEHICLES } },
+      { key: "brand", label: "Make / brand", type: "select", options: MOTORCYCLE_BRANDS, required: true, showIf: { subcategory: ["motorcycles"] } },
+      { key: "brand", label: "Make / brand", type: "text", required: true, showIf: { subcategory: OTHER_VEHICLE_SUBS } },
+      { key: "brandOther", label: "Make / brand (other)", type: "text", showIf: { field: "brand", equals: "Others" } },
+      { key: "model", label: "Model", type: "text", required: true },
+      { key: "year", label: "Year of manufacture", type: "select", options: YEARS, required: true },
+      { key: "condition", label: "Condition", type: "select", options: ["New", "Used", "Reconditioned"], required: true },
+      // Technical specifications
+      { key: "mileageKm", label: "Mileage (km)", type: "number", showIf: { subcategory: [...MOTOR_VEHICLES, "motorcycles"] } },
+      { key: "fuel", label: "Fuel type", type: "select", options: ["Petrol", "Diesel", "Hybrid", "Electric"], required: true, showIf: { subcategory: MOTOR_VEHICLES } },
+      { key: "fuel", label: "Fuel type", type: "select", options: ["Petrol", "Electric"], required: true, showIf: { subcategory: ["motorcycles"] } },
       { key: "batteryType", label: "Battery type", type: "select", options: ["Fixed", "Swappable"], showIf: { subcategory: ["motorcycles"], field: "fuel", equals: "Electric" } },
-      { key: "transmission", label: "Transmission", type: "select", options: ["Manual", "Automatic"], showIf: { subcategory: MOTOR_VEHICLES } },
-      { key: "drive", label: "Drive", type: "select", options: ["2WD", "4WD", "AWD"], showIf: { subcategory: MOTOR_VEHICLES } },
-      { key: "bodyType", label: "Body type", type: "select", options: ["Sedan", "SUV", "Bus", "Van", "Pickup"], showIf: { subcategory: MOTOR_VEHICLES } },
-      { key: "seatingCapacity", label: "Seating capacity", type: "number", showIf: { subcategory: MOTOR_VEHICLES } },
+      { key: "transmission", label: "Transmission", type: "select", options: ["Manual", "Automatic"], required: true, showIf: { subcategory: MOTOR_VEHICLES } },
+      { key: "drive", label: "Drive type", type: "select", options: ["2WD", "4WD", "AWD"], showIf: { subcategory: MOTOR_VEHICLES } },
       { key: "engineCc", label: "Engine size (cc)", type: "number", showIf: { subcategory: [...MOTOR_VEHICLES, "motorcycles"] } },
       { key: "steering", label: "Steering", type: "select", options: ["Left", "Right"], showIf: { subcategory: MOTOR_VEHICLES } },
-      { key: "condition", label: "Condition", type: "select", options: ["New", "Used", "Reconditioned"] },
-      { key: "importStatus", label: "Import status", type: "text", placeholder: "e.g. newly imported, locally used", showIf: { subcategory: MOTOR_VEHICLES } },
-      { key: "registrationStatus", label: "Registration status", type: "select", options: ["Registered", "Not registered"], showIf: { subcategory: ["motorcycles"] } },
+      { key: "seatingCapacity", label: "Seating capacity", type: "number", showIf: { subcategory: MOTOR_VEHICLES } },
+      { key: "bodyType", label: "Body type", type: "select", options: ["Sedan", "SUV", "Hatchback", "Coupe", "Bus", "Van", "Pickup", "Truck"], showIf: { subcategory: MOTOR_VEHICLES } },
+      // Legal & safety
+      { key: "registrationStatus", label: "Registration status", type: "select", options: ["Registered", "Unregistered"] },
+      { key: "importStatus", label: "Import status", type: "select", options: ["Local", "Imported"] },
+      { key: "countryOfOrigin", label: "Country of origin", type: "text", showIf: { field: "importStatus", equals: "Imported" } },
+      { key: "insuranceExpiry", label: "Insurance expiry date", type: "date", anyDate: true },
+      { key: "inspectionExpiry", label: "Technical control / inspection expiry date", type: "date", anyDate: true },
+      // Location & availability
+      { key: "viewingLandmark", label: "Pickup / viewing location landmark", type: "text" },
+      { key: "availability", label: "Availability", type: "select", options: ["Immediate", "1 Week", "2 Weeks", "On Order"] },
+      // Pricing: the other deal type, when the vehicle is offered both ways
+      { key: "rentMonthlyAlso", label: "Rental price per month (RWF, optional — if also for rent)", type: "number", showIf: { transactionType: "sale" } },
+      { key: "salePriceAlso", label: "Sale price (RWF, optional — if also for sale)", type: "number", showIf: { transactionType: "rent" } },
+      { key: "negotiable", label: "Negotiable", type: "yesno" },
     ],
-    price: { sale: "Sale price (Rwf)", rent: "Rent (Rwf)" },
-    quantity: { label: "Vehicles / listings covered", hint: "1 listing, 2–5, or 6–50. More than one unit is always Model B." },
-    media: { maxImages: 10, imagesRequired: true, documentsLabel: "Attachment (optional)", maxDocuments: 5 },
-    contact: [...BASE_CONTACT, ...ADDRESS_FIELDS],
+    descriptionMaxWords: 500,
+    price: { sale: "Listing sale price (Rwf)", rent: "Listing rental price per month (Rwf)" },
+    quantity: { label: "Quantity / units available", hint: "More than one unit is always Model B." },
+    media: { maxImages: 10, imagesRequired: true, documentsLabel: "Inspection report / service history (optional)", maxDocuments: 5 },
+    contact: [
+      "ownerName", "ownerPhone", "ownerEmail", "whatsapp", "ownerPhone2", "companyName", "tin",
+      "keysManagerName", "keysManagerPhone", "driverName", "driverPhone",
+      "thirdPartyName", "thirdPartyPhone", "thirdPartyEmail",
+      "yardAddress", "mapsLink",
+    ],
+    contactLabels: { companyName: "Company name (if dealer)", tin: "TIN (if company)" },
     fees: {
       rent: [
         { upTo: 1, monthly: 50_000, label: "1 listing" },
@@ -726,6 +759,11 @@ export function subcategoryAllowed(sub, transactionType) {
 
 export function contactLabel(form, key) {
   return form.contactLabels?.[key] || CONTACT_FIELD_LABELS[key] || key;
+}
+
+/** Description word limit for a category (forms say 600, vehicles 500). */
+export function descriptionMaxFor(slug) {
+  return getListingForm(slug).descriptionMaxWords || DESCRIPTION_MAX_WORDS;
 }
 
 export function wordCount(text) {

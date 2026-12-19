@@ -53,6 +53,8 @@ async function withCategorySlug(listing) {
       resourceType: d.resourceType || "raw",
     })),
     exclusivityStart: listing.exclusivityStart ? listing.exclusivityStart.toISOString().slice(0, 10) : "",
+    portfolio: (listing.portfolio || []).map((d) => ({ url: d.url, publicId: d.publicId, name: d.name || "", resourceType: d.resourceType || "raw" })),
+    adminNotes: listing.adminNotes || "",
   };
 }
 

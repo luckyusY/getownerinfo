@@ -162,12 +162,15 @@ export function buildRevealedContact(listing, watermark) {
             email: listing.representative.email,
           }
         : null,
+    portfolio: (listing.portfolio || []).map((d) => ({ url: d.url, name: d.name || "Portfolio file" })),
     exactLocation: {
       area: listing.location?.area,
       upi: listing.location?.upi,
       street: listing.location?.street,
       houseNumber: listing.location?.houseNumber,
       mapsLink: listing.location?.mapsLink,
+      yardAddress: listing.location?.yardAddress,
+      exactLocation: listing.location?.exactLocation,
       mapsPin: listing.location?.mapsPin,
     },
   };

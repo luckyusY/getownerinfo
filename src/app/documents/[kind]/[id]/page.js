@@ -274,6 +274,7 @@ function ContactBlock({ revealed, listingId, unlockId }) {
     ["Company / manager representative", c.managerName, null],
     ["Keys manager / caretaker", c.keysManagerName, c.keysManagerPhone, c.keysManagerEmail],
     ["Third party", c.thirdPartyName || c.thirdPartyContact, c.thirdPartyPhone, c.thirdPartyEmail],
+    ["Driver", c.driverName, c.driverPhone, null],
   ].filter(([, name, phone]) => name || phone);
 
   // Everything else the form unlocked, as written by the owner.
@@ -292,6 +293,8 @@ function ContactBlock({ revealed, listingId, unlockId }) {
     ["Street", where.street],
     ["House number", where.houseNumber],
     ["UPI", where.upi],
+    ["Parking / yard address", where.yardAddress],
+    ["Exact location", where.exactLocation],
     ["Map / location link", where.mapsLink],
   ].filter(([, v]) => v);
 
@@ -342,6 +345,18 @@ function ContactBlock({ revealed, listingId, unlockId }) {
             </div>
           ))}
         </dl>
+      )}
+
+      {(revealed.portfolio || []).length > 0 && (
+        <ul className="mt-4 grid gap-1.5">
+          {revealed.portfolio.map((d) => (
+            <li key={d.url}>
+              <a href={d.url} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-11 items-center font-bold text-brand underline">
+                Portfolio: {d.name}
+              </a>
+            </li>
+          ))}
+        </ul>
       )}
 
       {address.length > 0 && (

@@ -29,6 +29,8 @@ export const CONTACT_KEYS = [
   "thirdPartyName",
   "thirdPartyPhone",
   "thirdPartyEmail",
+  "driverName",
+  "driverPhone",
   "applicationMethod",
   "applicationLink",
   "recruiterIntro",
@@ -62,6 +64,9 @@ const LocationSchema = new Schema(
     houseNumber: String,
     // Google Maps pin or WhatsApp location link, as the owner pasted it.
     mapsLink: String,
+    // Vehicles: where the vehicle is parked / viewed. Electronics: free-text exact location.
+    yardAddress: String,
+    exactLocation: String,
     mapsPin: { lat: Number, lng: Number },
   },
   { _id: false }
@@ -127,6 +132,14 @@ const ListingSchema = new Schema(
       type: [new Schema({ url: String, publicId: String, name: String, resourceType: String }, { _id: false })],
       default: [],
     },
+    // Portfolio files (business, services, others, Made in Rwanda): gated
+    // like the contact, shown only after the token payment.
+    portfolio: {
+      type: [new Schema({ url: String, publicId: String, name: String, resourceType: String }, { _id: false })],
+      default: [],
+    },
+    // "Notes / comments for admin" from the form. Never shown to buyers.
+    adminNotes: { type: String, default: "" },
     ownershipProof: { type: [MediaSchema], default: [] }, // admin-only
 
     // Pricing snapshot for Model B paid listings
@@ -240,6 +253,8 @@ ListingSchema.methods.toFullJSON = function ({ includeProof = false } = {}) {
       street: this.location?.street,
       houseNumber: this.location?.houseNumber,
       mapsLink: this.location?.mapsLink,
+      yardAddress: this.location?.yardAddress,
+      exactLocation: this.location?.exactLocation,
       // Only a pin with real coordinates; an empty subdocument would be echoed
       // straight back on an edit and fail validation.
       mapsPin:
@@ -247,6 +262,7 @@ ListingSchema.methods.toFullJSON = function ({ includeProof = false } = {}) {
           ? { lat: this.location.mapsPin.lat, lng: this.location.mapsPin.lng }
           : undefined,
     },
+    portfolio: (this.portfolio || []).map((d) => ({ url: d.url, name: d.name || "Portfolio file" })),
     ownerType: this.ownerType,
     representative: this.representative,
     durationMonths: this.durationMonths,
@@ -274,6 +290,7 @@ ListingSchema.methods.toFullJSON = function ({ includeProof = false } = {}) {
     // these for a short-lived signed URL via /api/admin/media/signed.
     ...(includeProof
       ? {
+          adminNotes: this.adminNotes || "",
           ownershipProof: this.ownershipProof.map((m) => ({
             publicId: m.publicId,
             resourceType: m.resourceType || "image",

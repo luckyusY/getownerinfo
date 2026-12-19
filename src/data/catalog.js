@@ -16,7 +16,7 @@ import { FORM_ORDER, LISTING_FORMS, feeTiersFor } from "./listingForms.js";
 
 // Bump whenever CATEGORIES changes shape or content: a deployed app re-syncs
 // its catalog the first time it sees a new version (src/lib/catalogSync.js).
-export const CATALOG_VERSION = "2026-12-12-pricing-filters";
+export const CATALOG_VERSION = "2026-12-19-vehicles-form";
 
 const THRESHOLDS = {
   "real-estate": { rentMonthly: 1_500_000, sale: 50_000_000 },

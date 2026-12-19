@@ -15,6 +15,7 @@ import { emailConfigured, smsConfigured } from "./notify.js";
 import {
   DESCRIPTION_MAX_WORDS,
   MAX_EXCLUSIVITY_DAYS,
+  descriptionMaxFor,
   fieldVisible,
   getListingForm,
   isEmail,
@@ -125,6 +126,8 @@ export function sanitizeLocation(categorySlug, location = {}) {
     street: location.street,
     houseNumber: location.houseNumber,
     mapsLink: location.mapsLink,
+    ...(fields.has("yardAddress") ? { yardAddress: location.yardAddress } : {}),
+    ...(fields.has("exactLocation") ? { exactLocation: location.exactLocation } : {}),
     ...(location.mapsPin ? { mapsPin: location.mapsPin } : {}),
   };
 }
@@ -185,6 +188,8 @@ export const listingInputSchema = z.object({
       street: shortText,
       houseNumber: shortText,
       mapsLink: z.string().trim().max(500).optional(),
+      yardAddress: shortText,
+      exactLocation: shortText,
       // A map pin is optional metadata: drop an incomplete one rather than
       // failing an otherwise valid listing.
       mapsPin: z.preprocess(
@@ -213,6 +218,8 @@ export const listingInputSchema = z.object({
       thirdPartyName: shortText,
       thirdPartyPhone: phoneField,
       thirdPartyEmail: emailField,
+      driverName: shortText,
+      driverPhone: phoneField,
       applicationMethod: longText,
       applicationLink: z.string().trim().max(500).optional(),
       recruiterIntro: longText,
@@ -226,6 +233,10 @@ export const listingInputSchema = z.object({
   features: z.array(z.string()).default([]),
   images: z.array(mediaSchema).max(30).default([]),
   documents: z.array(documentSchema).max(5).default([]),
+  // Portfolio files: revealed with the contact, after the token payment.
+  portfolio: z.array(documentSchema).max(5).default([]),
+  // "Notes / comments for admin": seen only by our team.
+  adminNotes: z.string().trim().max(2000).optional(),
   ownershipProof: z.array(privateMediaSchema).default([]),
   // The signed agreement, required whenever submit is true (spec Part 22).
   agreement: z
@@ -252,8 +263,10 @@ export function submitBlocker(data, category, { subcategory, model } = {}) {
   if (missing.length) return `Complete these before submitting: ${missing.join(", ")}`;
   if (data.images.length > form.media.maxImages) return `Upload at most ${form.media.maxImages} images`;
   if (data.documents.length > form.media.maxDocuments) return `Upload at most ${form.media.maxDocuments} documents`;
-  if (wordCount(data.description) > DESCRIPTION_MAX_WORDS) {
-    return `Keep the description to ${DESCRIPTION_MAX_WORDS} words or fewer`;
+  if (data.portfolio.length > (form.media.maxPortfolio || 0)) return `Upload at most ${form.media.maxPortfolio || 0} portfolio files`;
+  const maxWords = descriptionMaxFor(category.slug);
+  if (wordCount(data.description) > maxWords) {
+    return `Keep the description to ${maxWords} words or fewer`;
   }
   return null;
 }
@@ -394,6 +407,8 @@ export function listingFieldsFrom(data, { category, subcategory, decision, setti
     features: data.features,
     images: data.images,
     documents: data.documents,
+    portfolio: getListingForm(category.slug).media.portfolioLabel ? data.portfolio : [],
+    adminNotes: data.adminNotes,
     ownershipProof: data.ownershipProof,
     listingFee: listingFeeFor(decision, category, data),
   };
