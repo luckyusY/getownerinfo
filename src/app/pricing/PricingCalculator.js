@@ -337,7 +337,7 @@ export default function PricingCalculator() {
           <p className="relative mt-3 text-[11px] font-bold uppercase tracking-wide text-cyan-100/80">
             {ready ? (shown === "A" ? "Model A · Marketing Fee estimate" : "Model B · Advertising fee") : "Estimated fee"}
           </p>
-          <p className="relative mt-1 font-display text-3xl font-extrabold tabular-nums tracking-tight sm:text-4xl">{headline}</p>
+          <p className="relative mt-1 font-display text-3xl font-extrabold tabular-nums tracking-tight !text-white sm:text-4xl">{headline}</p>
           <p className="relative mt-1 text-xs font-semibold text-cyan-50/80">{note}</p>
           {ready && !a && s.a && <p className="relative mt-2 text-[11px] font-semibold text-cyan-50/70">Model A: {result.eligibility.reason}</p>}
         </div>
